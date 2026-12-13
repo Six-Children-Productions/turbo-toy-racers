@@ -3,7 +3,7 @@ const release = window.TTR_RELEASE;
 const download = document.getElementById("download-button");
 if (release?.published && /^https:\/\/github\.com\/Six-Children-Productions\/turbo-toy-racers\/releases\/download\//i.test(release.downloadUrl)) {
   download.href = release.downloadUrl;
-  document.getElementById("release-status").textContent = `Windows 64-bit · ZIP download · ${release.size}`;
+  document.getElementById("release-status").textContent = `Windows 64-bit · 7z download · ${release.size}`;
 }
 const dialog = document.getElementById("image-dialog");
 let opener;

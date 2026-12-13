@@ -27,5 +27,12 @@ Draped gingham cloth and matched dining table: Poly Haven dining_table,
 Aron Lyczek, CC0. Original UV/PBR preserved; derived simplified detail levels.
 Folded towels are authored geometry using existing Fabric030 material.
 
+New race music by Treblo
+Nitro Boost Blitz: RC Racing
+Nitro Boost Blitz: Neon Street Circuit
+Nitro Boost Blitz: Neon Underbelly
+Nitro Boost Blitz: R/C Nightmare
+Nitro Boost Blitz: Night Circuit
+
 This download contains a compiled Unity game and required runtime libraries.
 No license to redistribute source art as a standalone asset collection is granted.
