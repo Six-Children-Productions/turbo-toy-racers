@@ -12,6 +12,12 @@ Download **[Turbo-Toy-Racers-Windows-2026.12.13.7z](https://github.com/Six-Child
 
 The first 15 tracks each start with a different song. Tracks 16–30 repeat the sequence. During a race, click **MUSIC** or press **M** or **R3** to choose a song for that race.
 
+## Blink Beam source
+
+The [Unity source patch](Unity/BlinkBeam/BlinkBeam.patch) adds Blink Beam to the race inventory. Press **R** or **Xbox Y** to move an eligible rival ahead of you onto clear road behind you. A blocked landing keeps the charge. Each driver can carry three charges, and each pickup in a row returns independently after seven seconds.
+
+The patch targets the existing Unity 6000.5.1f1 project and requires its private game assets, including the `Resources/BlinkBeam/Pickup` prefab. The Windows download above remains the December 13 playtest.
+
 ## Website
 
 The page is plain HTML, CSS and JavaScript with relative asset paths. Publish the repository root with GitHub Pages. There are no build dependencies, analytics or remote fonts.

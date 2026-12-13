@@ -1,0 +1,1350 @@
+diff --git a/Assets/Resources/BlinkBeamGlow.shader b/Assets/Resources/BlinkBeamGlow.shader
+new file mode 100644
+index 0000000..99dfa9c
+--- /dev/null
++++ b/Assets/Resources/BlinkBeamGlow.shader
+@@ -0,0 +1,29 @@
++Shader "Tiny Turbo Racers/Blink Beam Glow"
++{
++    SubShader
++    {
++        Tags { "Queue" = "Transparent" "RenderType" = "Transparent" }
++        Pass
++        {
++            Cull Off
++            ZWrite Off
++            Blend SrcAlpha One
++            HLSLPROGRAM
++            #pragma vertex Vert
++            #pragma fragment Frag
++            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
++
++            struct Vertex { float4 position : POSITION; half4 color : COLOR; };
++            struct Pixel { float4 position : SV_POSITION; half4 color : COLOR; };
++            Pixel Vert(Vertex input)
++            {
++                Pixel output;
++                output.position = TransformObjectToHClip(input.position.xyz);
++                output.color = input.color;
++                return output;
++            }
++            half4 Frag(Pixel input) : SV_Target { return input.color; }
++            ENDHLSL
++        }
++    }
++}
+diff --git a/Assets/Resources/BlinkBeamGlow.shader.meta b/Assets/Resources/BlinkBeamGlow.shader.meta
+new file mode 100644
+index 0000000..713ccfa
+--- /dev/null
++++ b/Assets/Resources/BlinkBeamGlow.shader.meta
+@@ -0,0 +1,9 @@
++fileFormatVersion: 2
++guid: 62da5c046a554e5ba44ad408fe810e79
++ShaderImporter:
++  externalObjects: {}
++  defaultTextures: []
++  nonModifiableTextures: []
++  userData:
++  assetBundleName:
++  assetBundleVariant:
+diff --git a/Assets/Scripts/AICarController.cs b/Assets/Scripts/AICarController.cs
+index 32968be..854d71a 100644
+--- a/Assets/Scripts/AICarController.cs
++++ b/Assets/Scripts/AICarController.cs
+@@ -668,8 +668,26 @@ public class AICarController : MonoBehaviour
+
+     public void ApplyLocalRecoveryCorrection(Vector3 position, Quaternion rotation)
++    {
++        currentWaypointIndex = FindBestStartingWaypoint();
++        PlaceOnRoad(position, rotation, Mathf.Clamp(RecoveryPlanarSpeed * 0.35f, 0.9f, 3f));
++        ResetRecoveryProgressTracking();
++        ResetMeasuredMotion(carBody.position);
++    }
++
++    internal void ApplyBlinkLanding(Vector3 position, Quaternion rotation)
++    {
++        float retainedSpeed = Vector3.ProjectOnPlane(currentVelocity, Vector3.up).magnitude;
++        PlaceOnRoad(position, rotation, retainedSpeed);
++        // Unlike a local correction, a blink can move the car back several waypoints.
++        currentWaypointIndex = FindBestStartingWaypoint();
++        ResetRecoveryProgressTracking();
++        ResetMeasuredMotion(position);
++        measuredPlanarSpeed = retainedSpeed;
++    }
++
++    private void PlaceOnRoad(Vector3 position, Quaternion rotation, float retainedSpeed)
+     {
+         Quaternion uprightRotation = Quaternion.Euler(0f, rotation.eulerAngles.y, 0f);
+         if (!float.IsFinite(position.y)) position.y = startingHeight;
+-        float retainedSpeed = Mathf.Clamp(RecoveryPlanarSpeed * 0.35f, 0.9f, 3f);
+         currentVelocity = (uprightRotation * Vector3.forward) * retainedSpeed;
+         verticalVelocity = 0f;
+@@ -677,7 +695,4 @@ public class AICarController : MonoBehaviour
+         rampAirSpeed = 0f;
+         lastRoadPosition = position;
+-        currentWaypointIndex = FindBestStartingWaypoint();
+-        ResetRecoveryProgressTracking();
+-        ResetMeasuredMotion(position);
+         carBody.position = position;
+         carBody.rotation = uprightRotation;
+@@ -2397,5 +2412,5 @@ public class AICarController : MonoBehaviour
+     }
+
+-    private bool TryGetTrackSurface(Vector3 position, out float surfaceHeight, out Vector3 surfaceNormal)
++    internal bool TryGetTrackSurface(Vector3 position, out float surfaceHeight, out Vector3 surfaceNormal)
+     {
+         surfaceHeight = 0f;
+diff --git a/Assets/Scripts/ArcadePlayerInput.cs b/Assets/Scripts/ArcadePlayerInput.cs
+index a028322..921524a 100644
+--- a/Assets/Scripts/ArcadePlayerInput.cs
++++ b/Assets/Scripts/ArcadePlayerInput.cs
+@@ -2,4 +2,5 @@ using System;
+ using System.Collections.Generic;
+ using UnityEngine;
++using UnityEngine.InputSystem;
+
+ public enum ArcadeInputAction
+@@ -12,5 +13,5 @@ public enum ArcadeInputAction
+     FireWeapon,
+     DropBomb,
+-    Respawn,
++    BlinkBeam, // Serialized input slot 7, formerly manual respawn.
+     Pause
+ }
+@@ -43,11 +44,8 @@ public static class ArcadePlayerInput
+         ArcadeInputAction.FireWeapon,
+         ArcadeInputAction.DropBomb,
+-        ArcadeInputAction.Respawn,
++        ArcadeInputAction.BlinkBeam,
+         ArcadeInputAction.Pause,
+     };
+
+-    // Keep the original action IDs and preference migration for older profiles.
+-    private static readonly ArcadeInputAction[] VisibleActions =
+-        Array.FindAll(RemappableActions, action => action != ArcadeInputAction.Respawn);
+     private static readonly Dictionary<ArcadeInputAction, KeyCode> keyboardBindings = new Dictionary<ArcadeInputAction, KeyCode>();
+     private static readonly Dictionary<ArcadeInputAction, KeyCode> controllerBindings = new Dictionary<ArcadeInputAction, KeyCode>();
+@@ -62,5 +60,5 @@ public static class ArcadePlayerInput
+     public static IReadOnlyList<ArcadeInputAction> GetRemappableActions()
+     {
+-        return VisibleActions;
++        return RemappableActions;
+     }
+
+@@ -150,6 +148,20 @@ public static class ArcadePlayerInput
+     }
+
+-    public static bool GetRespawnPressedThisFrame(KeyCode legacyFallbackKey)
++    public static bool GetBlinkBeamPressedThisFrame(KeyCode fallbackKey)
+     {
++        const ArcadeInputAction action = ArcadeInputAction.BlinkBeam;
++        if (WasActionPressedThisFrame(action) || WasLegacyFallbackPressed(action, fallbackKey))
++            return true;
++
++        // Solo's default joystick binding accepts Y on any pad. Local multiplayer
++        // handles the edge on each racer's assigned device in LocalControllerInput.
++        if (GetControllerBinding(action) == KeyCode.JoystickButton3)
++        {
++            foreach (Gamepad pad in Gamepad.all)
++            {
++                if (pad.buttonNorth.wasPressedThisFrame)
++                    return true;
++            }
++        }
+         return false;
+     }
+@@ -222,6 +234,6 @@ public static class ArcadePlayerInput
+             case ArcadeInputAction.DropBomb:
+                 return "Drop Bomb";
+-            case ArcadeInputAction.Respawn:
+-                return "Respawn";
++            case ArcadeInputAction.BlinkBeam:
++                return "Blink Beam";
+             case ArcadeInputAction.Pause:
+                 return "Pause";
+@@ -348,5 +360,5 @@ public static class ArcadePlayerInput
+             case ArcadeInputAction.DropBomb:
+                 return KeyCode.B;
+-            case ArcadeInputAction.Respawn:
++            case ArcadeInputAction.BlinkBeam:
+                 return KeyCode.R;
+             case ArcadeInputAction.Pause:
+@@ -371,5 +383,5 @@ public static class ArcadePlayerInput
+             case ArcadeInputAction.DropBomb:
+                 return KeyCode.JoystickButton4; // Xbox LB
+-            case ArcadeInputAction.Respawn:
++            case ArcadeInputAction.BlinkBeam:
+                 return KeyCode.JoystickButton3; // Xbox Y
+             case ArcadeInputAction.Pause:
+@@ -382,10 +394,16 @@ public static class ArcadePlayerInput
+     private static string GetKeyboardPrefKey(ArcadeInputAction action)
+     {
+-        return KeyboardPrefPrefix + action;
++        return KeyboardPrefPrefix + SavedBindingName(action);
+     }
+
+     private static string GetControllerPrefKey(ArcadeInputAction action)
+     {
+-        return ControllerPrefPrefix + action;
++        return ControllerPrefPrefix + SavedBindingName(action);
++    }
++
++    private static string SavedBindingName(ArcadeInputAction action)
++    {
++        // Preserve both keyboard and controller overrides saved for slot 7.
++        return action == ArcadeInputAction.BlinkBeam ? "Respawn" : action.ToString();
+     }
+
+@@ -445,5 +463,5 @@ public static class ArcadePlayerInput
+             case ArcadeInputAction.DropBomb:
+                 return KeyCode.JoystickButton1;
+-            case ArcadeInputAction.Respawn:
++            case ArcadeInputAction.BlinkBeam:
+                 return KeyCode.JoystickButton3;
+             case ArcadeInputAction.Pause:
+diff --git a/Assets/Scripts/BlinkBeamEffect.cs b/Assets/Scripts/BlinkBeamEffect.cs
+new file mode 100644
+index 0000000..3d7edff
+--- /dev/null
++++ b/Assets/Scripts/BlinkBeamEffect.cs
+@@ -0,0 +1,88 @@
++using UnityEngine;
++using UnityEngine.Rendering;
++
++// World-space flashes stay at the endpoints while the cars keep driving.
++public sealed class BlinkBeamEffect : MonoBehaviour
++{
++    private static readonly Color Ice = new Color(0.52f, 0.88f, 1f);
++    private static readonly Color Violet = new Color(0.69f, 0.34f, 1f);
++    private static Material ink;
++    private LineRenderer[] strokes;
++    private float lifetime;
++    private float age;
++    private float width;
++    private bool expand;
++
++    public static void Flash(Vector3 source, Vector3 destination)
++    {
++        var effect = Create("Blink Beam Flash", source, Quaternion.identity, 0.12f, 0.16f, 1, false);
++        var beam = effect.AddStroke(0, Ice, Violet);
++        beam.positionCount = 2;
++        beam.SetPosition(0, Vector3.zero);
++        beam.SetPosition(1, destination - source);
++    }
++
++    public static void Rings(string name, Vector3 center, Quaternion rotation, float radius)
++    {
++        var effect = Create(name, center, rotation, 0.30f, 0.095f, 2, true);
++        effect.Arc(0, radius, -0.22f, 360f, Violet, Ice);
++        effect.Arc(1, radius * 0.76f, 0.25f, 360f, Ice, Violet);
++    }
++
++    public static void Fizzle(Vector3 center, Quaternion rotation)
++    {
++        var effect = Create("Blink Fizzle", center, rotation, 0.16f, 0.055f, 1, true);
++        effect.Arc(0, 0.38f, 0f, 220f, Ice, Violet);
++    }
++
++    private static BlinkBeamEffect Create(string name, Vector3 position, Quaternion rotation,
++        float duration, float width, int strokeCount, bool expand)
++    {
++        var effect = new GameObject(name).AddComponent<BlinkBeamEffect>();
++        effect.transform.SetPositionAndRotation(position, rotation);
++        effect.strokes = new LineRenderer[strokeCount];
++        effect.lifetime = duration;
++        effect.width = width;
++        effect.expand = expand;
++        return effect;
++    }
++
++    private LineRenderer AddStroke(int index, Color start, Color end)
++    {
++        if (ink == null)
++            ink = new Material(Resources.Load<Shader>("BlinkBeamGlow")) { name = "Blink Beam Glow" };
++        var stroke = new GameObject("Light").AddComponent<LineRenderer>();
++        stroke.transform.SetParent(transform, false);
++        stroke.sharedMaterial = ink;
++        stroke.useWorldSpace = false;
++        stroke.shadowCastingMode = ShadowCastingMode.Off;
++        stroke.receiveShadows = false;
++        stroke.startColor = start;
++        stroke.endColor = end;
++        stroke.widthMultiplier = width;
++        strokes[index] = stroke;
++        return stroke;
++    }
++
++    private void Arc(int index, float radius, float depth, float degrees, Color start, Color end)
++    {
++        var stroke = AddStroke(index, start, end);
++        const int segments = 48;
++        stroke.loop = degrees == 360f;
++        stroke.positionCount = stroke.loop ? segments : segments + 1;
++        for (int i = 0; i < stroke.positionCount; i++)
++        {
++            float angle = (degrees * i / segments + 30f) * Mathf.Deg2Rad;
++            stroke.SetPosition(i, new Vector3(Mathf.Cos(angle) * radius, Mathf.Sin(angle) * radius, depth));
++        }
++    }
++
++    private void Update()
++    {
++        age += Time.deltaTime;
++        float t = Mathf.Clamp01(age / lifetime);
++        if (expand) transform.localScale = Vector3.one * Mathf.Lerp(0.86f, 1.26f, t);
++        foreach (var stroke in strokes) stroke.widthMultiplier = width * (1f - t);
++        if (t >= 1f) Destroy(gameObject);
++    }
++}
+diff --git a/Assets/Scripts/BlinkBeamEffect.cs.meta b/Assets/Scripts/BlinkBeamEffect.cs.meta
+new file mode 100644
+index 0000000..7db09b2
+--- /dev/null
++++ b/Assets/Scripts/BlinkBeamEffect.cs.meta
+@@ -0,0 +1,11 @@
++fileFormatVersion: 2
++guid: 700e7517ccac4cb1aa3a7f347d6d1f8d
++MonoImporter:
++  externalObjects: {}
++  serializedVersion: 2
++  defaultReferences: []
++  executionOrder: 0
++  icon: {instanceID: 0}
++  userData:
++  assetBundleName:
++  assetBundleVariant:
+diff --git a/Assets/Scripts/BlinkBeamPickupPlacement.cs b/Assets/Scripts/BlinkBeamPickupPlacement.cs
+new file mode 100644
+index 0000000..00a58b6
+--- /dev/null
++++ b/Assets/Scripts/BlinkBeamPickupPlacement.cs
+@@ -0,0 +1,182 @@
++using System.Collections.Generic;
++using TurboToyRacers.TrackCore;
++using UnityEngine;
++using Object = UnityEngine.Object;
++
++// Add distinct Blink Beam pickups after the ordinary items and hazards are in place.
++// Reuse the built road for the final ground check, including on imported courses.
++public static class BlinkBeamPickupPlacement
++{
++    public const string GroupName = "Blink Beam pickups";
++    public const string PrefabPath = "BlinkBeam/Pickup";
++    public const float ItemClearance = 12f;
++    const float ObstacleClearance = 16f;
++    // Short legacy circuits can have less than three metres of clear road between reservations.
++    const float LegacySampleStep = .5f;
++    static readonly float[] Fractions = { .19f,.52f,.82f };
++
++    struct Reserved { public Vector3 position; public float radius; }
++    struct Candidate
++    {
++        public TrackRuntimeRoadSample sample;
++        public float width;
++        public float score;
++    }
++
++    public static void Install(TrackRuntimeBuildResult build)
++    {
++        if (build?.File?.road == null || !build.Root || !build.RoadSurface) return;
++        var file = build.File;
++        var samples = TrackGeometryUtility.BuildSamples(file.road, 16);
++        Populate(build.Root.transform,build.RoadSurface.GetComponentsInChildren<Collider>(),
++            samples,build.CalculatedTrackLength,file.road.roadWidth,file);
++    }
++
++    public static void InstallLegacy(Transform root, Transform road, Transform[] waypoints, float roadWidth)
++    {
++        if (!root || !road || waypoints == null || waypoints.Length < 2) return;
++        var samples = new List<TrackRuntimeRoadSample>();
++        float length = 0;
++        for (int i=0;i<waypoints.Length;i++)
++        {
++            var from=waypoints[i].position;
++            var to=waypoints[(i+1)%waypoints.Length].position;
++            var delta=to-from;
++            float span=delta.magnitude;
++            if (span<.01f) continue;
++            int steps=Mathf.CeilToInt(span/LegacySampleStep);
++            for (int j=0;j<steps;j++)
++            {
++                float t=(float)j/steps;
++                samples.Add(new TrackRuntimeRoadSample(from+delta*t,delta,length+span*t,i));
++            }
++            length+=span;
++        }
++        Populate(root,road.GetComponentsInChildren<Collider>(),samples,length,roadWidth,null);
++    }
++
++    static void Populate(Transform root, Collider[] surfaces, IReadOnlyList<TrackRuntimeRoadSample> samples,
++        float length, float width, TrackStudioFile file)
++    {
++        if (root.Find(GroupName) || samples.Count<2 || surfaces.Length==0 || length<=0) return;
++        var prefab=Resources.Load<GameObject>(PrefabPath);
++        if (!prefab || !prefab.TryGetComponent<WeaponPickup>(out var pickup) ||
++            pickup.pickupType!=WeaponPickup.PickupType.BlinkBeam || !prefab.GetComponent<Collider>())
++        {
++            Debug.LogError("[Blink Beam] Missing dedicated pickup prefab or trigger at "+PrefabPath);
++            return;
++        }
++        var occupied=new List<Reserved>();
++        void Reserve<T>(float radius) where T:Component
++        {
++            foreach (var part in root.GetComponentsInChildren<T>())
++                occupied.Add(new Reserved {position=part.transform.position,radius=radius});
++        }
++        Reserve<WeaponPickup>(ItemClearance); Reserve<BoostPickup>(ItemClearance); Reserve<BombPickup>(ItemClearance);
++        Reserve<OilSlickHazard>(ObstacleClearance); Reserve<CircuitHazardPlacement>(ObstacleClearance);
++        Reserve<JumpRamp>(32f);
++        var group=new GameObject(GroupName).transform;
++        group.SetParent(root,false);
++        var candidates=new List<Candidate>();
++        var overlaps=new Collider[16];
++        var poses = new Pose[3];
++        int desired=length<320f ? 1 : Fractions.Length;
++        for (int slot=0;slot<desired;slot++)
++        {
++            float target=length*(desired==1 ? .5f : Fractions[slot]);
++            float halfWindow=length*(desired==1 ? .43f : .145f);
++            float previousDistance=float.NegativeInfinity;
++            candidates.Clear();
++            foreach (var s in samples)
++            {
++                if (Mathf.Abs(s.Distance-target)>halfWindow || (file != null && s.Distance - previousDistance < 3f)) continue;
++                previousDistance=s.Distance;
++                if (s.Distance<Mathf.Min(35f,length*.12f) || length-s.Distance<Mathf.Min(28f,length*.1f)
++                    || (file!=null && (ProductionJumpBuilder.IsProtected(file,s.Distance)
++                    || TrackStuntRecord.IsProtected(file,s.Distance,12f)))) continue;
++                float localWidth=file==null ? width : TrackLocalWidthProfile.WidthAt(file,s.Distance,width);
++                float clearance = Clearance(s.Position, occupied);
++                if (clearance < 0) continue;
++                candidates.Add(new Candidate
++                {
++                    sample = s,
++                    width = localWidth,
++                    score = Mathf.Min(clearance, 26f) - Mathf.Abs(target - s.Distance) * .18f
++                });
++            }
++            candidates.Sort((a,b)=>b.score.CompareTo(a.score));
++            foreach (var c in candidates)
++            {
++                // Commit a complete row only. Each prefab owns one trigger and one timer.
++                int count = FindRow(c, surfaces, occupied, overlaps, poses);
++                if (count < 2) continue;
++                for (int i = 0; i < count; i++)
++                {
++                    var pose = poses[i];
++                    var instance = Object.Instantiate(prefab, pose.position, pose.rotation, group);
++                    instance.name = $"Blink Beam {slot + 1}-{i + 1}";
++                    occupied.Add(new Reserved { position = pose.position, radius = Mathf.Min(48f, length * .13f) });
++                }
++                break;
++            }
++        }
++        if (group.childCount==0)
++            Debug.LogWarning("[Blink Beam] No clear drivable pickup site on "+root.name);
++    }
++
++    static float Clearance(Vector3 point, List<Reserved> occupied)
++    {
++        float distance = 36f;
++        foreach (var item in occupied)
++            distance = Mathf.Min(distance, Vector3.Distance(point, item.position) - item.radius);
++        return distance;
++    }
++
++    static int FindRow(Candidate c, Collider[] surfaces, List<Reserved> occupied, Collider[] overlaps, Pose[] poses)
++    {
++        // Keep a full car width at either edge. Narrow roads get two driving lines.
++        // If scenery blocks a line, try the remaining pair, then a centered pair.
++        float halfSpan = Mathf.Min(4.8f, c.width * .5f - 2.6f);
++        if (halfSpan < 1.8f) return 0;
++        int count = 0;
++        if (halfSpan >= 3.6f)
++        {
++            for (int lane = -1; lane <= 1; lane++)
++                if (TryLane(lane * halfSpan, out poses[count])) count++;
++            if (count >= 2) return count;
++        }
++        float pairOffset = Mathf.Min(2.5f, halfSpan);
++        return TryLane(-pairOffset, out poses[0]) && TryLane(pairOffset, out poses[1]) ? 2 : 0;
++
++        bool TryLane(float offset, out Pose pose)
++        {
++            var point = c.sample.Position + c.sample.Right * offset;
++            return GroundPose(surfaces, point, c.sample.Tangent, overlaps, out pose)
++                && Clearance(pose.position, occupied) >= 0;
++        }
++    }
++
++    static bool GroundPose(Collider[] surfaces, Vector3 point, Vector3 forward, Collider[] overlaps, out Pose pose)
++    {
++        pose = default;
++        Vector3 position = default;
++        var ray=new Ray(point+Vector3.up*3f,Vector3.down);
++        float nearest=8f;
++        Vector3 normal=Vector3.zero;
++        foreach (var surface in surfaces)
++        {
++            if (!surface || !surface.enabled || surface.isTrigger || !surface.Raycast(ray,out var hit,nearest)) continue;
++            if (hit.normal.y<.75f) continue;
++            nearest=hit.distance; position=hit.point; normal=hit.normal;
++        }
++        if (normal==Vector3.zero) return false;
++        var heading=Vector3.ProjectOnPlane(forward,normal);
++        if (heading.sqrMagnitude<.01f) return false;
++        var rotation=Quaternion.LookRotation(heading,normal);
++        pose = new Pose(position, rotation);
++        // Above the road contact plane; reject a site occupied by solid scenery or rails.
++        int count=Physics.OverlapBoxNonAlloc(position+normal*.98f,new Vector3(1.05f,.60f,1.35f),
++            overlaps,rotation,~0,QueryTriggerInteraction.Ignore);
++        return count==0;
++    }
++}
+diff --git a/Assets/Scripts/BlinkBeamPickupPlacement.cs.meta b/Assets/Scripts/BlinkBeamPickupPlacement.cs.meta
+new file mode 100644
+index 0000000..6f29677
+--- /dev/null
++++ b/Assets/Scripts/BlinkBeamPickupPlacement.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 2e1ea739faf44e35bc5daf82a3ea4e61
+diff --git a/Assets/Scripts/CarRecovery.cs b/Assets/Scripts/CarRecovery.cs
+index a7ab23e..e7ef586 100644
+--- a/Assets/Scripts/CarRecovery.cs
++++ b/Assets/Scripts/CarRecovery.cs
+@@ -46,4 +46,5 @@ public class CarRecovery : MonoBehaviour
+     private readonly Collider[] nearbyColliderBuffer = new Collider[48];
+     private readonly RaycastHit[] roadHitBuffer = new RaycastHit[24];
++    private readonly Collider[] blinkSupportSurfaces = new Collider[5];
+
+     public bool IsInvincible => Time.time < noCollisionEndTime;
+@@ -585,8 +586,41 @@ public class CarRecovery : MonoBehaviour
+     }
+
+-    private bool TryGetClearRecoveryPose(Vector3 roadAnchor, Quaternion rotation, bool forPlayerRecovery, out Vector3 position)
++    internal bool CanBeBlinked => isActiveAndEnabled &&
++        ((playerCar && playerCar.isActiveAndEnabled && !playerCar.RecoveryIsParking && !playerCar.RecoveryIsAirborne)
++        || (aiCar && aiCar.isActiveAndEnabled && !aiCar.RecoveryIsParking && !aiCar.RecoveryIsAirborne));
++
++    internal bool TryGetBlinkLanding(Vector3 anchor, Quaternion forward, out Vector3 position)
++    {
++        position = default;
++        if (!CanBeBlinked) return false;
++        respawnResolver ??= TrackRespawnResolver.Active;
++        if (respawnResolver != null)
++        {
++            if (!respawnResolver.TryGetValidatedLocalCorrection(gameObject, anchor, 3.75f,
++                    out Vector3 projected, out _, out _, out _, avoidStunts: true)) return false;
++            projected -= Vector3.up * respawnResolver.Settings.respawnHeightOffset;
++            if (Mathf.Abs(projected.y - anchor.y) > 2f) return false;
++            anchor = projected;
++        }
++        return TryGetClearRecoveryPose(anchor, forward, true, out position, forBlink: true);
++    }
++
++    internal void ApplyBlinkLanding(Vector3 position, Quaternion forward)
++    {
++        if (playerCar) playerCar.ApplyBlinkLanding(position, forward);
++        else aiCar.ApplyBlinkLanding(position, forward);
++        ResetDetectionTimers();
++        airborneAge = airborneStallAge = 0f;
++        stuckDetector?.Configure(this);
++        if (respawnResolver != null && respawnResolver.TryGetRoadProjection(position, out var projection))
++            respawnResolver.NotifyRecovered(gameObject, position, forward, projection.RoadDistance);
++        GetComponent<WrongWayWarning>()?.ResetAfterRecovery();
++    }
++
++    private bool TryGetClearRecoveryPose(Vector3 roadAnchor, Quaternion rotation, bool forPlayerRecovery, out Vector3 position, bool forBlink = false)
+     {
+         roadBounds ??= TrackRuntimeRoadBounds.Active;
+         var box=GetComponent<BoxCollider>();
++        if (forBlink && (!box || !box.enabled)) { position = default; return false; }
+         Vector3 half=box?Vector3.Scale(box.size,transform.lossyScale)*.5f:GetVehicleHalfExtents();
+         float clearance=playerCar?playerCar.GroundClearance:aiCar?aiCar.GroundClearance:half.y+.08f;
+@@ -596,17 +630,33 @@ public class CarRecovery : MonoBehaviour
+         // Legacy navigation waypoints can be above the physical road. Snap only to
+         // a nearby road at the expected elevation, never to a deck far above/below.
+-        float tolerance = forPlayerRecovery && respawnResolver == null ? 1f : 0.15f;
+-        if (!TryFindRecoveryRoadHeight(roadAnchor, tolerance, out float surfaceY)) return false;
++        float tolerance = forBlink || (forPlayerRecovery && respawnResolver == null) ? 1f : 0.15f;
++        if (!TryFindRecoveryRoadHeight(roadAnchor, tolerance, out float surfaceY, out Collider centerSupport)) return false;
++        if (forBlink) blinkSupportSurfaces[0] = centerSupport;
+         if (forPlayerRecovery)
+         {
+             roadAnchor.y = surfaceY;
+             position.y = surfaceY + clearance;
++            if (forBlink)
++            {
++                // The next driving tick chooses its own ground ray's highest
++                // drivable surface. Reject a low deck if that tick would snap
++                // the car onto the overpass or would find no ground at all.
++                bool grounded = playerCar
++                    ? playerCar.TryGetTrackSurface(position, out float drivingY, out Vector3 normal)
++                    : aiCar.TryGetTrackSurface(position, out drivingY, out normal);
++                if (!grounded || Mathf.Abs(drivingY - surfaceY) > 0.04f || normal.y < 0.9f)
++                    return false;
++            }
+             Vector3 offset = box ? rotation * Vector3.Scale(box.center, transform.lossyScale) : Vector3.zero;
+             Vector3 footprint = roadAnchor + Vector3.ProjectOnPlane(offset, Vector3.up);
+             // Check all four corners at the actual upright yaw before committing.
++            int corner = 1;
+             for (int x = -1; x <= 1; x += 2)
+                 for (int z = -1; z <= 1; z += 2)
+-                    if (!TryFindRecoveryRoadHeight(footprint + rotation * new Vector3(x * half.x, 0f, z * half.z),
+-                            0.9f, out _)) return false;
++                {
++                    Vector3 contact = footprint + rotation * new Vector3(x * half.x, 0f, z * half.z);
++                    if (!TryFindRecoveryRoadHeight(contact, forBlink ? 0.14f : 0.9f, out _, out Collider support)) return false;
++                    if (forBlink) blinkSupportSurfaces[corner++] = support;
++                }
+         }
+         Vector3 center=position+(box?rotation*Vector3.Scale(box.center,transform.lossyScale):Vector3.zero);
+@@ -616,4 +666,15 @@ public class CarRecovery : MonoBehaviour
+         {
+             Collider hit = nearbyColliderBuffer[i];
++            // Blink must not drop the car into another racer, pickup, ramp,
++            // checkpoint, finish trigger or solid obstacle at its destination.
++            if (forBlink && hit && !hit.transform.IsChildOf(transform))
++            {
++                // The padded box may touch the mesh supporting a wheel. Only
++                // those ray-confirmed surfaces can touch; no obstacle can overlap.
++                if (hit.isTrigger || System.Array.IndexOf(blinkSupportSurfaces, hit) < 0) return false;
++                if (Physics.ComputePenetration(box, position, rotation, hit, hit.transform.position, hit.transform.rotation,
++                        out _, out float penetration) && penetration > 0.025f) return false;
++                continue;
++            }
+             if (forPlayerRecovery && hit != null && hit.isTrigger &&
+                 (hit.GetComponentInParent<CheckpointTrigger>() != null || hit.GetComponentInParent<FinishLineTrigger>() != null))
+@@ -624,7 +685,8 @@ public class CarRecovery : MonoBehaviour
+     }
+
+-    private bool TryFindRecoveryRoadHeight(Vector3 reference, float tolerance, out float surfaceY)
++    private bool TryFindRecoveryRoadHeight(Vector3 reference, float tolerance, out float surfaceY, out Collider support)
+     {
+         surfaceY = reference.y;
++        support = null;
+         float closest = tolerance;
+         bool found = false;
+@@ -639,4 +701,5 @@ public class CarRecovery : MonoBehaviour
+             closest = difference;
+             surfaceY = hit.point.y;
++            support = hit.collider;
+             found = true;
+         }
+diff --git a/Assets/Scripts/CarWeaponController.cs b/Assets/Scripts/CarWeaponController.cs
+index adf0345..38be703 100644
+--- a/Assets/Scripts/CarWeaponController.cs
++++ b/Assets/Scripts/CarWeaponController.cs
+@@ -50,4 +50,8 @@ public class CarWeaponController : MonoBehaviour
+     [SerializeField] private KeyCode playerBombKey = KeyCode.B;
+
++    [Header("Blink Beam")]
++    [SerializeField, Min(1f)] private float blinkRange = 45f;
++    private readonly RaycastHit[] blinkSightHits = new RaycastHit[32];
++
+     [Header("Bomb")]
+     [Tooltip("How close another car must get before a dropped bomb activates.")]
+@@ -139,4 +143,9 @@ public class CarWeaponController : MonoBehaviour
+             }
+
++            if (RacerInput.Pressed(gameObject, ArcadeInputAction.BlinkBeam, KeyCode.R))
++            {
++                TryFireBlinkBeam();
++            }
++
+             return;
+         }
+@@ -156,4 +165,70 @@ public class CarWeaponController : MonoBehaviour
+     }
+
++    public bool TryFireBlinkBeam()
++    {
++        RaceManager race = RaceManager.Instance;
++        if (playerCar == null || race == null || Time.timeScale <= 0f || race.IsPaused || !race.IsRaceRunning ||
++            !race.CanRacerDrive(gameObject) || inventory == null || inventory.BlinkBeamCount == 0)
++            return false;
++
++        Vector3 emitter = firePoint.position;
++        Vector3 origin = WeaponTargeting.AimPoint(gameObject);
++        GameObject nearest = null;
++        float bestDistance = float.PositiveInfinity;
++        foreach (CarWeaponController weapon in WeaponTargeting.Racers)
++        {
++            if (weapon == null || !weapon.isActiveAndEnabled) continue;
++            GameObject rival = weapon.gameObject;
++            if (!WeaponTargeting.IsValid(rival, gameObject) ||
++                !race.TryGetBlinkForwardDistance(gameObject, rival, out float distance) ||
++                distance > blinkRange || distance >= bestDistance) continue;
++
++            Vector3 offset = WeaponTargeting.AimPoint(rival) - origin;
++            if (offset.sqrMagnitude > blinkRange * blinkRange ||
++                Vector3.Dot(transform.forward, offset) <= 0f ||
++                !HasBlinkSight(origin, offset, rival)) continue;
++            nearest = rival;
++            bestDistance = distance;
++        }
++
++        if (nearest != null)
++        {
++            Vector3 departure = WeaponTargeting.AimPoint(nearest);
++            Quaternion facing = nearest.transform.rotation;
++            if (race.TryBlinkRivalBehind(gameObject, nearest))
++            {
++                inventory.ConsumeBlinkBeam();
++                BlinkBeamEffect.Flash(emitter, departure);
++                float radius = WeaponTargeting.ContactRadius(nearest) + 0.5f;
++                BlinkBeamEffect.Rings("Blink Departure Rings", departure, facing, radius);
++                BlinkBeamEffect.Rings("Blink Arrival Rings", WeaponTargeting.AimPoint(nearest),
++                    nearest.transform.rotation, radius);
++                return true;
++            }
++        }
++
++        BlinkBeamEffect.Fizzle(emitter, transform.rotation);
++        return false;
++    }
++
++    private bool HasBlinkSight(Vector3 origin, Vector3 offset, GameObject rival)
++    {
++        float length = offset.magnitude;
++        if (length < 0.01f) return false;
++        int hits = Physics.RaycastNonAlloc(origin, offset / length, blinkSightHits, length,
++            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Collide);
++        if (hits == blinkSightHits.Length) return false;
++        for (int i = 0; i < hits; i++)
++        {
++            Collider hit = blinkSightHits[i].collider;
++            if (hit.transform.IsChildOf(transform) || hit.transform.IsChildOf(rival.transform)) continue;
++            // AI car bodies and moving toy barriers use trigger colliders too.
++            // Scoring gates and pickup volumes are transparent to the beam.
++            if (!hit.isTrigger || WeaponTargeting.Resolve(hit) != null ||
++                hit.GetComponentInParent<HazardBase>() != null) return false;
++        }
++        return true;
++    }
++
+     public bool GiveMissile()
+     {
+diff --git a/Assets/Scripts/ControllerReleaseVerification.cs b/Assets/Scripts/ControllerReleaseVerification.cs
+index 1341963..a0ff4e3 100644
+--- a/Assets/Scripts/ControllerReleaseVerification.cs
++++ b/Assets/Scripts/ControllerReleaseVerification.cs
+@@ -83,5 +83,5 @@ public sealed class ControllerReleaseVerification:MonoBehaviour
+         Queue(1,new GamepadState{rightStick=Vector2.left});yield return Wait(.2f);CheckResult("Player 2 remaps steering with own stick",map.Draft.Binding(ArcadeInputAction.SteerLeft).path=="rightStick/left");Neutral();yield return Wait(.35f);
+         map.BeginCapture((int)ArcadeInputAction.NitroBoost);yield return Wait(.3f);yield return Tap(1,GamepadButton.North);
+-        CheckResult("Duplicate mapping swaps actions safely",map.Draft.Binding(ArcadeInputAction.NitroBoost).path=="buttonNorth"&&map.Draft.Binding(ArcadeInputAction.Respawn).path=="buttonSouth"&&map.Draft.Valid());
++        CheckResult("Duplicate mapping swaps actions safely",map.Draft.Binding(ArcadeInputAction.NitroBoost).path=="buttonNorth"&&map.Draft.Binding(ArcadeInputAction.BlinkBeam).path=="buttonSouth"&&map.Draft.Valid());
+         Queue(1,new GamepadState{rightStick=Vector2.left,rightTrigger=.7f});yield return Wait(.1f);CaptureMenu("player-two-controller-mapping.png");Neutral();map.Save();yield return Wait(.4f);
+         CheckResult("Saved map belongs to player 2 only",LocalMultiplayer.Slots[1].Controls.Binding(ArcadeInputAction.SteerLeft).path=="rightStick/left"&&LocalMultiplayer.Slots[0].Controls.Binding(ArcadeInputAction.SteerLeft).path=="leftStick/left");
+diff --git a/Assets/Scripts/DynamicTrackRaceBootstrap.cs b/Assets/Scripts/DynamicTrackRaceBootstrap.cs
+index 3e73f3d..c1172d5 100644
+--- a/Assets/Scripts/DynamicTrackRaceBootstrap.cs
++++ b/Assets/Scripts/DynamicTrackRaceBootstrap.cs
+@@ -120,4 +120,6 @@ public static class DynamicTrackRaceBootstrap
+             ReefApprovedAmbience.Apply(build);
+         }
++        Physics.SyncTransforms();
++        BlinkBeamPickupPlacement.Install(build);
+         if (!TrackRuntimeLoader.ConfigureRaceManager(build, raceManager, player, out string error))
+         {
+diff --git a/Assets/Scripts/HudVisualVerification.cs b/Assets/Scripts/HudVisualVerification.cs
+index 76115ca..cd64119 100644
+--- a/Assets/Scripts/HudVisualVerification.cs
++++ b/Assets/Scripts/HudVisualVerification.cs
+@@ -117,5 +117,5 @@ public sealed class HudVisualVerification : MonoBehaviour
+         var inventory = GameObject.Find("PickupInventoryHud").GetComponent<RectTransform>();
+         var labels = inventory.GetComponentsInChildren<Text>();
+-        Add(prefix + "/inventory-labels", labels.Length == 3 && labels.All(t => Inside(t.rectTransform, inventory, 15)), "All three inventory labels inside the panel");
++        Add(prefix + "/inventory-labels", labels.Length == 4 && labels.All(t => Inside(t.rectTransform, inventory, 15) && t.preferredWidth <= t.rectTransform.rect.width + 1), "All four inventory labels fit inside the panel");
+     }
+     private static bool Inside(RectTransform child, RectTransform panel, float margin)
+diff --git a/Assets/Scripts/LocalControllerInput.cs b/Assets/Scripts/LocalControllerInput.cs
+index f73d91c..d5fdea4 100644
+--- a/Assets/Scripts/LocalControllerInput.cs
++++ b/Assets/Scripts/LocalControllerInput.cs
+@@ -24,5 +24,5 @@ using UnityEngine.InputSystem;
+         new LocalControlBinding(ArcadeInputAction.FireWeapon,"rightShoulder"),
+         new LocalControlBinding(ArcadeInputAction.DropBomb,"leftShoulder"),
+-        new LocalControlBinding(ArcadeInputAction.Respawn,"buttonNorth"),
++        new LocalControlBinding(ArcadeInputAction.BlinkBeam,"buttonNorth"),
+         new LocalControlBinding(ArcadeInputAction.Pause,"start")}};
+     public LocalControlMap Copy()=>JsonUtility.FromJson<LocalControlMap>(JsonUtility.ToJson(this));
+@@ -30,5 +30,5 @@ using UnityEngine.InputSystem;
+     public float Value(Gamepad pad,ArcadeInputAction action)
+     {
+-        if(pad==null || action==ArcadeInputAction.Respawn)return 0;var b=Binding(action);float value=Mathf.Max(Read(pad,b.path),Read(pad,b.alternate));
++        if(pad==null)return 0;var b=Binding(action);float value=Mathf.Max(Read(pad,b.path),Read(pad,b.alternate));
+         float dead=action==ArcadeInputAction.SteerLeft||action==ArcadeInputAction.SteerRight?deadZone:.04f;
+         return value<=dead?0:Mathf.Clamp01((value-dead)/(1-dead));
+@@ -46,5 +46,5 @@ using UnityEngine.InputSystem;
+         {
+             if(other==binding)continue;
+-            if(other.path==path){other.path=old;if(other.action!=ArcadeInputAction.Respawn)swapped=LocalControllerInput.ActionName(other.action);}
++            if(other.path==path){other.path=old;swapped=LocalControllerInput.ActionName(other.action);}
+             if(other.alternate==path)other.alternate=null;
+         }
+@@ -121,5 +121,5 @@ public static class LocalControlStore
+     public static string ActionName(ArcadeInputAction action)
+     {
+-        switch(action){case ArcadeInputAction.SteerLeft:return "Steer Left";case ArcadeInputAction.SteerRight:return "Steer Right";case ArcadeInputAction.Accelerate:return "Accelerate";case ArcadeInputAction.BrakeReverse:return "Brake / Reverse";case ArcadeInputAction.NitroBoost:return "Nitro";case ArcadeInputAction.FireWeapon:return "Missile";case ArcadeInputAction.DropBomb:return "Bomb";case ArcadeInputAction.Respawn:return "Recover Car";default:return "Pause";}
++        switch(action){case ArcadeInputAction.SteerLeft:return "Steer Left";case ArcadeInputAction.SteerRight:return "Steer Right";case ArcadeInputAction.Accelerate:return "Accelerate";case ArcadeInputAction.BrakeReverse:return "Brake / Reverse";case ArcadeInputAction.NitroBoost:return "Nitro";case ArcadeInputAction.FireWeapon:return "Missile";case ArcadeInputAction.DropBomb:return "Bomb";case ArcadeInputAction.BlinkBeam:return "Blink Beam";default:return "Pause";}
+     }
+     public static string ControlName(string path)
+diff --git a/Assets/Scripts/LocalControlsMenu.cs b/Assets/Scripts/LocalControlsMenu.cs
+index d636ae3..7377677 100644
+--- a/Assets/Scripts/LocalControlsMenu.cs
++++ b/Assets/Scripts/LocalControlsMenu.cs
+@@ -14,6 +14,5 @@ public sealed class LocalControlsMenu:MonoBehaviour
+     private readonly List<Button> buttons=new List<Button>();
+     private readonly List<Text> bindingLabels=new List<Text>();
+-    private static readonly ArcadeInputAction[] VisibleActions = Array.FindAll(
+-        (ArcadeInputAction[])Enum.GetValues(typeof(ArcadeInputAction)), action => action != ArcadeInputAction.Respawn);
++    private static readonly ArcadeInputAction[] VisibleActions = (ArcadeInputAction[])Enum.GetValues(typeof(ArcadeInputAction));
+     private Text message,live;
+     private RectTransform steerDot,gasFill,brakeFill;
+diff --git a/Assets/Scripts/LocalMultiplayer.cs b/Assets/Scripts/LocalMultiplayer.cs
+index 1ca7a5d..b8e41c2 100644
+--- a/Assets/Scripts/LocalMultiplayer.cs
++++ b/Assets/Scripts/LocalMultiplayer.cs
+@@ -76,5 +76,5 @@ public static class RacerInput
+     {
+         if(racer.TryGetComponent<LocalRacePlayer>(out var local))return local.Pressed(action);
+-        switch(action){case ArcadeInputAction.NitroBoost:return ArcadePlayerInput.GetNitroBoostPressedThisFrame(fallback);case ArcadeInputAction.FireWeapon:return ArcadePlayerInput.GetFirePressedThisFrame(fallback);case ArcadeInputAction.DropBomb:return ArcadePlayerInput.GetDropBombPressedThisFrame(fallback);case ArcadeInputAction.Respawn:return ArcadePlayerInput.GetRespawnPressedThisFrame(fallback);default:return false;}
++        switch(action){case ArcadeInputAction.NitroBoost:return ArcadePlayerInput.GetNitroBoostPressedThisFrame(fallback);case ArcadeInputAction.FireWeapon:return ArcadePlayerInput.GetFirePressedThisFrame(fallback);case ArcadeInputAction.DropBomb:return ArcadePlayerInput.GetDropBombPressedThisFrame(fallback);case ArcadeInputAction.BlinkBeam:return ArcadePlayerInput.GetBlinkBeamPressedThisFrame(fallback);default:return false;}
+     }
+ }
+diff --git a/Assets/Scripts/MultiplayerRaceController.cs b/Assets/Scripts/MultiplayerRaceController.cs
+index a68853b..8a3d89e 100644
+--- a/Assets/Scripts/MultiplayerRaceController.cs
++++ b/Assets/Scripts/MultiplayerRaceController.cs
+@@ -12,5 +12,6 @@ public sealed class MultiplayerRaceController : MonoBehaviour
+     public readonly List<LocalRacePlayer> Players=new List<LocalRacePlayer>();
+     public readonly List<Camera> Cameras=new List<Camera>();
+-    private readonly List<Text> standings=new List<Text>(),inventoryLabels=new List<Text>(),recordLabels=new List<Text>();
++    private readonly List<Text> standings=new List<Text>(),recordLabels=new List<Text>();
++    private readonly List<UIManager.InventoryRows> inventories=new List<UIManager.InventoryRows>();
+     private readonly List<RectTransform[]> markers=new List<RectTransform[]>();
+     private Canvas canvas;
+@@ -69,6 +70,9 @@ public sealed class MultiplayerRaceController : MonoBehaviour
+         CareerUi.Text(header,"LocalName",Players[index].Slot.name,21,new Vector2(24,-13),new Vector2(242,31)).color=PlayerColor(index);
+         standings.Add(CareerUi.Text(header,"LocalStanding","",19,new Vector2(24,-43),new Vector2(242,61),TextAnchor.MiddleLeft));
+-        var items=CareerUi.Panel(area,"LocalInventory",new Vector2(-12,-10),new Vector2(228,108));items.anchorMin=items.anchorMax=new Vector2(1,1);items.pivot=new Vector2(1,1);
+-        inventoryLabels.Add(CareerUi.Text(items,"LocalPowerups","",19,new Vector2(25,-18),new Vector2(178,73),TextAnchor.MiddleLeft));
++        var items=CareerUi.Panel(area,"LocalInventory",new Vector2(-12,-10),Vector2.zero);items.anchorMin=items.anchorMax=items.pivot=Vector2.one;
++        var inventory=Players[index].GetComponent<PlayerInventory>();
++        var rows=new UIManager.InventoryRows(UIManager.Instance,items,inventory,true);
++        rows.Refresh(inventory);
++        inventories.Add(rows);
+         var recordBox=CareerUi.Panel(area,"LocalTrackRecord",new Vector2(12,12),new Vector2(332,79));recordBox.anchorMin=recordBox.anchorMax=recordBox.pivot=Vector2.zero;
+         recordLabels.Add(CareerUi.Text(recordBox,"LocalRecord","",17,new Vector2(24,-13),new Vector2(284,54),TextAnchor.MiddleLeft));
+@@ -89,5 +93,5 @@ public sealed class MultiplayerRaceController : MonoBehaviour
+             standings[i].text=race.IsRacerFinished(racer)?"FINISHED  "+race.GetRacerRacePositionText(racer)+"\n"+GameSaveSystem.FormatTime(race.RacerTime(racer)):race.GetRacerRacePositionText(racer)+"   Lap "+race.RacerLap(racer)+" / "+race.TotalLaps+"\n"+(race.IsRaceRunning?GameSaveSystem.FormatTime(race.ElapsedTime):race.IsPaused?"PAUSED":"GET READY");
+             if(!LocalControllerInput.Connected(i))standings[i].text="CONTROLLER DISCONNECTED\nPress A / South to reconnect";
+-            inventoryLabels[i].text="NITRO     "+inv.NitroBoostCount+" / 3\nMISSILE  "+inv.MissileCount+" / 3\nBOMB      "+inv.BombCount+" / 3";
++            inventories[i].Refresh(inv);
+             recordLabels[i].text=TrackLapRecords.Summary(LocalMultiplayer.TrackId,true);
+             for(int j=0;j<Players.Count;j++)markers[i][j].anchoredPosition=MapPoint(Players[j].transform.position);
+diff --git a/Assets/Scripts/PlayerCarController.cs b/Assets/Scripts/PlayerCarController.cs
+index 2480cdd..6738490 100644
+--- a/Assets/Scripts/PlayerCarController.cs
++++ b/Assets/Scripts/PlayerCarController.cs
+@@ -488,8 +488,20 @@ public class PlayerCarController : MonoBehaviour
+
+     public void ApplyLocalRecoveryCorrection(Vector3 position, Quaternion rotation)
++    {
++        PlaceOnRoad(position, rotation, Mathf.Clamp(RecoveryPlanarSpeed * 0.35f, 0.75f, 2.5f));
++    }
++
++    internal void ApplyBlinkLanding(Vector3 position, Quaternion rotation)
++    {
++        railBlockedTime = railAssistEndTime = 0f;
++        lastRailContactTime = float.NegativeInfinity;
++        railMotionAnchor = position;
++        PlaceOnRoad(position, rotation, Vector3.ProjectOnPlane(currentVelocity, Vector3.up).magnitude);
++    }
++
++    private void PlaceOnRoad(Vector3 position, Quaternion rotation, float retainedSpeed)
+     {
+         Quaternion uprightRotation = Quaternion.Euler(0f, rotation.eulerAngles.y, 0f);
+         if (!float.IsFinite(position.y)) position.y = startingHeight;
+-        float retainedSpeed = Mathf.Clamp(RecoveryPlanarSpeed * 0.35f, 0.75f, 2.5f);
+         currentVelocity = (uprightRotation * Vector3.forward) * retainedSpeed;
+         verticalVelocity = 0f;
+@@ -1536,5 +1548,5 @@ public class PlayerCarController : MonoBehaviour
+     }
+
+-    private bool TryGetTrackSurface(Vector3 position, out float surfaceHeight, out Vector3 surfaceNormal)
++    internal bool TryGetTrackSurface(Vector3 position, out float surfaceHeight, out Vector3 surfaceNormal)
+     {
+         surfaceHeight = 0f;
+diff --git a/Assets/Scripts/PlayerInventory.cs b/Assets/Scripts/PlayerInventory.cs
+index 3936a15..70e8da7 100644
+--- a/Assets/Scripts/PlayerInventory.cs
++++ b/Assets/Scripts/PlayerInventory.cs
+@@ -31,4 +31,8 @@ public class PlayerInventory : MonoBehaviour
+     private int missileCount;
+     private int bombCount;
++    private int blinkBeamCount;
++
++    public const int MaxBlinkBeamCharges = 3;
++    public int BlinkBeamCount => blinkBeamCount;
+
+     public int NitroBoostCount => nitroBoostCount;
+@@ -45,4 +49,5 @@ public class PlayerInventory : MonoBehaviour
+         playerCar = GetComponent<PlayerCarController>();
+         aiCar = GetComponent<AICarController>();
++        blinkBeamCount = playerCar == null ? 0 : 1;
+         ClampCountsToLimits();
+     }
+@@ -151,4 +156,26 @@ public class PlayerInventory : MonoBehaviour
+     }
+
++    public bool AddBlinkBeam()
++    {
++        if ((playerCar == null && aiCar == null) || blinkBeamCount >= MaxBlinkBeamCharges)
++            return false;
++
++        blinkBeamCount++;
++        NotifyInventoryChanged();
++        return true;
++    }
++
++    public bool ConsumeBlinkBeam()
++    {
++        var race = RaceManager.Instance;
++        if (playerCar == null || blinkBeamCount <= 0 || Time.timeScale <= 0f
++            || race == null || !race.CanRacerDrive(gameObject))
++            return false;
++
++        blinkBeamCount--;
++        NotifyInventoryChanged();
++        return true;
++    }
++
+     public void NotifyInventoryChanged()
+     {
+@@ -230,4 +257,5 @@ public class PlayerInventory : MonoBehaviour
+         missileCount = Mathf.Clamp(missileCount, 0, MaxMissiles);
+         bombCount = Mathf.Clamp(bombCount, 0, MaxBombs);
++        blinkBeamCount = Mathf.Clamp(blinkBeamCount, 0, MaxBlinkBeamCharges);
+     }
+ }
+diff --git a/Assets/Scripts/RaceManager.cs b/Assets/Scripts/RaceManager.cs
+index eb67e99..49d38b9 100644
+--- a/Assets/Scripts/RaceManager.cs
++++ b/Assets/Scripts/RaceManager.cs
+@@ -1090,4 +1090,80 @@ public class RaceManager : MonoBehaviour
+     }
+
++    private const float BlinkMinimumGap = 5f;
++
++    public bool TryGetBlinkForwardDistance(GameObject shooter, GameObject rival, out float distance)
++    {
++        distance = 0f;
++        if (shooter == rival || !TryGetBlinkStation(shooter, out RacerProgress firing, out float source)
++            || !TryGetBlinkStation(rival, out RacerProgress target, out float ahead)
++            || firing.completedLaps != target.completedLaps || source - BlinkMinimumGap <= 0f)
++            return false;
++
++        // Both stations are relative to this lap's finish. Wrapping a negative
++        // difference would incorrectly target a trailing or already lapped car.
++        if (ahead <= source + PositionDistanceTieTolerance) return false;
++        distance = ahead - source;
++        return true;
++    }
++
++    private bool TryGetBlinkStation(GameObject racer, out RacerProgress progress, out float station)
++    {
++        progress = GetProgress(racer);
++        station = 0f;
++        if (progress == null || progress.finished || !CanRacerDrive(racer) || !racer.activeInHierarchy
++            || StuntTraversal.Owns(racer) || BigJumpFlight.BlocksController(racer)
++            || (racer.TryGetComponent<BigJumpFlight>(out var flight) && flight.Active)
++            || !racer.TryGetComponent<CarRecovery>(out var recovery) || !recovery.CanBeBlinked
++            || !TryGetRaceRouteDistance(racer, out station))
++            return false;
++
++        // Scoring projects onto the XZ plane. A bridge deck directly above
++        // another segment can match in XZ while belonging to a different leg.
++        return !progress.isInsideFinishLine && IsLegalBlinkStation(progress, station, 2f)
++            && TrySampleRecoveryRoute(station, out Vector3 road, out _)
++            && Mathf.Abs(road.y - racer.transform.position.y) <= 2f;
++    }
++
++    private bool IsLegalBlinkStation(RacerProgress progress, float station, float clearance = 0f)
++    {
++        // A backwards move may cross earned checkpoints on this lap. The next
++        // required gate stays authoritative for triggers and route sampling.
++        float nextGate = progress.nextCheckpointIndex < GetRequiredCheckpointCount()
++            ? GetCheckpointRaceRouteDistance(progress.nextCheckpointIndex) : progressRouteLength;
++        return station > clearance && station < nextGate - clearance;
++    }
++
++    public bool TryBlinkRivalBehind(GameObject shooter, GameObject rival)
++    {
++        if (!TryGetBlinkForwardDistance(shooter, rival, out _)) return false;
++        RacerProgress target = GetProgress(rival);
++        if (!TryGetRaceRouteDistance(shooter, out float source)
++            || !TrySampleRecoveryRoute(source, out Vector3 center, out Quaternion sourceHeading)) return false;
++
++        float lane = Vector3.Dot(shooter.transform.position - center, sourceHeading * Vector3.right);
++        CarRecovery recovery = rival.GetComponent<CarRecovery>();
++        Physics.SyncTransforms();
++        for (float gap = BlinkMinimumGap; gap <= 17f; gap += 3f)
++        {
++            float requested = source - gap;
++            if (!IsLegalBlinkStation(target, requested)) break;
++            if (!TrySampleRecoveryRoute(requested, out Vector3 road, out Quaternion forward)) continue;
++            for (int probe = 0; probe < 3; probe++)
++            {
++                float lateral = probe == 0 ? lane : probe == 1 ? 0f : (lane >= 0f ? -1.5f : 1.5f);
++                Vector3 anchor = road + forward * Vector3.right * lateral;
++                if (!recovery.TryGetBlinkLanding(anchor, forward, out Vector3 position)) continue;
++                float actual = NormalizeRaceRouteDistance(ProjectWorldPositionToRouteDistance(position) - finishRouteDistance);
++                if (!IsLegalBlinkStation(target, actual) || Mathf.Abs(actual - requested) > 1.25f
++                    || actual > source - 3f) continue;
++
++                recovery.ApplyBlinkLanding(position, forward);
++                NotifyRacerRecovered(rival);
++                return true;
++            }
++        }
++        return false;
++    }
++
+     public bool CanRacerDrive(GameObject racer)
+     {
+diff --git a/Assets/Scripts/RuntimeTrackBuilder.cs b/Assets/Scripts/RuntimeTrackBuilder.cs
+index 8710687..4c22f9b 100644
+--- a/Assets/Scripts/RuntimeTrackBuilder.cs
++++ b/Assets/Scripts/RuntimeTrackBuilder.cs
+@@ -144,4 +144,6 @@ public static class RuntimeTrackBuilder
+         GameObject player = PlacePlayerAtStart(layout);
+         CreateAiOpponents(layout, waypoints, materials);
++        Physics.SyncTransforms();
++        BlinkBeamPickupPlacement.InstallLegacy(trackRoot.transform, roadRoot.transform, waypoints, layout.roadWidth);
+         ConfigureCamera(player);
+         raceManager.ConfigureGeneratedTrack(player, checkpoints, finishLine);
+diff --git a/Assets/Scripts/Stunts/StuntProductionVerification.cs b/Assets/Scripts/Stunts/StuntProductionVerification.cs
+index 71a72ec..09606c7 100644
+--- a/Assets/Scripts/Stunts/StuntProductionVerification.cs
++++ b/Assets/Scripts/Stunts/StuntProductionVerification.cs
+@@ -527,20 +527,19 @@ public sealed class StuntProductionVerification : MonoBehaviour
+             InputSystem.QueueStateEvent(pad, new GamepadState().WithButton(GamepadButton.North));
+             yield return null;
+-            bool pressedWhilePaused = LocalControllerInput.Pressed(0, ArcadeInputAction.Respawn);
++            bool pressedWhilePaused = LocalControllerInput.Pressed(0, ArcadeInputAction.BlinkBeam);
+             yield return new WaitForEndOfFrame();
+-            Record("Actual Recover input cannot teleport during pause", pressedWhilePaused && RaceManager.Instance.IsPaused &&
++            Record("Blink Beam input cannot recover a stunt during pause", pressedWhilePaused && RaceManager.Instance.IsPaused &&
+                 traversal.Recoveries == recovered && traversal.State == StuntTraversal.Phase.Traversing &&
+                 Vector3.Distance(position, player.transform.position) < .001f && Quaternion.Angle(rotation, player.transform.rotation) < .01f &&
+                 Mathf.Abs(distance - traversal.Model.Distance) < .001f && counters == Progress(player.gameObject),
+-                "Temporary local-controller route, real InputSystem North/Recover event; pressed=" + pressedWhilePaused + "; recoveries=" + (traversal.Recoveries - recovered));
++                "Temporary local-controller route, real InputSystem North/Blink Beam event; pressed=" + pressedWhilePaused + "; recoveries=" + (traversal.Recoveries - recovered));
+             InputSystem.QueueStateEvent(pad, new GamepadState()); yield return null;
+             RaceManager.Instance.SetPaused(false);
+             InputSystem.QueueStateEvent(pad, new GamepadState().WithButton(GamepadButton.North)); yield return null;
+-            bool pressedUnpaused = LocalControllerInput.Pressed(0, ArcadeInputAction.Respawn);
+-            float deadline = Time.time + 2;
+-            while (traversal.Recoveries == recovered && Time.time < deadline) yield return null;
+-            Record("Actual Recover input works after unpausing", pressedUnpaused && traversal.Recoveries == recovered + 1 &&
+-                traversal.State == StuntTraversal.Phase.Idle && section.transform.InverseTransformPoint(player.transform.position).z <= -20 && counters == Progress(player.gameObject),
+-                "Positive input-route control; pressed=" + pressedUnpaused + "; recoveries=" + (traversal.Recoveries - recovered));
++            bool pressedUnpaused = LocalControllerInput.Pressed(0, ArcadeInputAction.BlinkBeam);
++            yield return new WaitForEndOfFrame();
++            Record("Blink Beam uses the former reset button without recovering a stunt", pressedUnpaused &&
++                traversal.Recoveries == recovered && traversal.State == StuntTraversal.Phase.Traversing && counters == Progress(player.gameObject),
++                "North button pressed=" + pressedUnpaused + "; manual recoveries=" + (traversal.Recoveries - recovered));
+         }
+         finally
+diff --git a/Assets/Scripts/TrackDecorBuilder.cs b/Assets/Scripts/TrackDecorBuilder.cs
+index 5e00fc4..b41dabf 100644
+--- a/Assets/Scripts/TrackDecorBuilder.cs
++++ b/Assets/Scripts/TrackDecorBuilder.cs
+@@ -541,5 +541,16 @@ public static class TrackDecorBuilder
+     {
+         RenderSettings.ambientLight = new Color(0.72f, 0.76f, 0.82f, 1f);
+-        Light sun = Object.FindAnyObjectByType<Light>();
++        // Never rotate a pickup's trigger or recolor its point light as the sun.
++        Light sun = RenderSettings.sun;
++        if (sun == null || sun.type != LightType.Directional)
++        {
++            sun = null;
++            foreach (var light in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
++            {
++                if (light.type != LightType.Directional) continue;
++                sun = light;
++                break;
++            }
++        }
+         if (sun == null)
+         {
+diff --git a/Assets/Scripts/UIManager.cs b/Assets/Scripts/UIManager.cs
+index 674bfb9..2bfd35c 100644
+--- a/Assets/Scripts/UIManager.cs
++++ b/Assets/Scripts/UIManager.cs
+@@ -46,4 +46,6 @@ public class UIManager : MonoBehaviour
+     [SerializeField] private Color missileIconColor = new Color(1f, 0.28f, 0.08f, 1f);
+     [SerializeField] private Color bombIconColor = new Color(0.96f, 0.78f, 0.18f, 1f);
++    [SerializeField] private Color blinkBeamIconColor = new Color(0.84f, 0.76f, 1f, 1f);
++    private static Sprite blinkBeamIcon;
+
+     [Header("Mini Map")]
+@@ -67,7 +69,5 @@ public class UIManager : MonoBehaviour
+     private Image[] pauseButtonImages = new Image[0];
+     private Outline[] pauseButtonOutlines = new Outline[0];
+-    private Image[] nitroInventoryIcons = new Image[0];
+-    private Image[] missileInventoryIcons = new Image[0];
+-    private Image[] bombInventoryIcons = new Image[0];
++    private InventoryRows inventoryRows;
+     private PlayerInventory trackedInventory;
+     private readonly List<Transform> miniMapTrackPoints = new List<Transform>();
+@@ -1436,13 +1436,5 @@ public class UIManager : MonoBehaviour
+         EnsureCanvas();
+
+-        int nitroSlots = Mathf.Max(1, inventory.MaxNitroBoosts);
+-        int missileSlots = Mathf.Max(1, inventory.MaxMissiles);
+-        int bombSlots = Mathf.Max(1, inventory.MaxBombs);
+-        bool needsRebuild = inventoryHudRoot == null
+-            || nitroInventoryIcons.Length != nitroSlots
+-            || missileInventoryIcons.Length != missileSlots
+-            || bombInventoryIcons.Length != bombSlots;
+-
+-        if (!needsRebuild)
++        if (inventoryHudRoot != null && inventoryRows != null && inventoryRows.Matches(inventory))
+         {
+             inventoryHudRoot.SetActive(true);
+@@ -1455,7 +1447,4 @@ public class UIManager : MonoBehaviour
+         }
+
+-        int widestRow = Mathf.Max(nitroSlots, missileSlots, bombSlots);
+-        float rootWidth = 192f + widestRow * 52f;
+-
+         inventoryHudRoot = new GameObject("PickupInventoryHud");
+         inventoryHudRoot.transform.SetParent(canvas.transform, false);
+@@ -1466,5 +1455,4 @@ public class UIManager : MonoBehaviour
+         rootRect.pivot = new Vector2(1f, 1f);
+         rootRect.anchoredPosition = new Vector2(-24f, -24f);
+-        rootRect.sizeDelta = new Vector2(rootWidth, 168f);
+
+         Image background = inventoryHudRoot.AddComponent<Image>();
+@@ -1473,13 +1461,81 @@ public class UIManager : MonoBehaviour
+         UiArtLibrary.ApplySliced(background, UiArtLibrary.SmallPanel);
+
+-        nitroInventoryIcons = CreateInventoryRow("NitroRow", "NITRO", rootWidth, 44f, nitroSlots, nitroIconColor, UiArtLibrary.NitroIcon);
+-        missileInventoryIcons = CreateInventoryRow("MissileRow", "MISSILE", rootWidth, 0f, missileSlots, missileIconColor, UiArtLibrary.MissileIcon);
+-        bombInventoryIcons = CreateInventoryRow("BombRow", "BOMB", rootWidth, -44f, bombSlots, bombIconColor, UiArtLibrary.BombIcon);
++        inventoryRows = new InventoryRows(this, rootRect, inventory, false);
++    }
++
++    // Share the slot layout and inventory limits across the full HUD and every local viewport.
++    internal sealed class InventoryRows
++    {
++        private readonly UIManager ui;
++        private readonly Image[] nitro, missiles, bombs, blink;
++
++        internal InventoryRows(UIManager ui, RectTransform panel, PlayerInventory inventory, bool compact)
++        {
++            this.ui = ui;
++            int nitroSlots = Mathf.Max(1, inventory.MaxNitroBoosts);
++            int missileSlots = Mathf.Max(1, inventory.MaxMissiles);
++            int bombSlots = Mathf.Max(1, inventory.MaxBombs);
++            int widest = Mathf.Max(nitroSlots, missileSlots, bombSlots, PlayerInventory.MaxBlinkBeamCharges);
++            // The full panel ends 236 units from the top, leaving 12 before the lap record.
++            panel.sizeDelta = new Vector2(214f + widest * 52f, 212f);
++            if (compact) panel.localScale = Vector3.one * 0.75f;
++
++            nitro = ui.CreateInventoryRow(panel, "NitroRow", "NITRO", 66f, nitroSlots, UiArtLibrary.LoadSprite(UiArtLibrary.NitroIcon), compact);
++            missiles = ui.CreateInventoryRow(panel, "MissileRow", "MISSILE", 22f, missileSlots, UiArtLibrary.LoadSprite(UiArtLibrary.MissileIcon), compact);
++            bombs = ui.CreateInventoryRow(panel, "BombRow", "BOMB", -22f, bombSlots, UiArtLibrary.LoadSprite(UiArtLibrary.BombIcon), compact);
++            blink = ui.CreateInventoryRow(panel, "BlinkBeamRow", "BLINK BEAM", -66f, PlayerInventory.MaxBlinkBeamCharges, GetBlinkBeamIcon(), compact);
++        }
++
++        internal bool Matches(PlayerInventory inventory) =>
++            nitro.Length == Mathf.Max(1, inventory.MaxNitroBoosts) &&
++            missiles.Length == Mathf.Max(1, inventory.MaxMissiles) &&
++            bombs.Length == Mathf.Max(1, inventory.MaxBombs);
++
++        internal void Refresh(PlayerInventory inventory)
++        {
++            UpdateInventoryIcons(nitro, inventory.NitroBoostCount, ui.nitroIconColor);
++            UpdateInventoryIcons(missiles, inventory.MissileCount, ui.missileIconColor);
++            UpdateInventoryIcons(bombs, inventory.BombCount, ui.bombIconColor);
++            UpdateInventoryIcons(blink, inventory.BlinkBeamCount, ui.blinkBeamIconColor);
++        }
++    }
++
++    private static Sprite GetBlinkBeamIcon()
++    {
++        if (blinkBeamIcon != null) return blinkBeamIcon;
++
++        // A tilted portal with a four-point flash. Generate once and share across all slots.
++        const int size = 96;
++        var texture = new Texture2D(size, size, TextureFormat.RGBA32, true)
++        {
++            name = "Blink Beam Portal",
++            wrapMode = TextureWrapMode.Clamp,
++            filterMode = FilterMode.Trilinear
++        };
++        var pixels = new Color32[size * size];
++        for (int i = 0; i < pixels.Length; i++)
++        {
++            float x = (i % size + 0.5f) * 2f / size - 1f;
++            float y = (i / size + 0.5f) * 2f / size - 1f;
++            float u = (x - 0.38f * y) * 1.27f;
++            float radius = Mathf.Sqrt(u * u + y * y);
++            float ring = Mathf.Abs(radius - 0.81f);
++            float flash = Mathf.Sqrt(Mathf.Abs(x)) + Mathf.Sqrt(Mathf.Abs(y) * 0.8f);
++            Color color = Color.Lerp(new Color(0.3f, 0.43f, 1f), new Color(0.82f, 0.28f, 1f), y * 0.6f + 0.5f);
++            color = Color.Lerp(color, Color.white, Mathf.Clamp01(0.62f - ring * 7f));
++            color.a = Mathf.Clamp01((0.15f - ring) * 38f);
++            pixels[i] = Color.Lerp(color, Color.white, Mathf.Clamp01((0.78f - flash) * 24f));
++        }
++        texture.SetPixels32(pixels);
++        texture.Apply(true, true);
++        blinkBeamIcon = Sprite.Create(texture, new Rect(0, 0, size, size), Vector2.one * 0.5f, 100f, 0, SpriteMeshType.FullRect);
++        return blinkBeamIcon;
+     }
+
+-    private Image[] CreateInventoryRow(string rowName, string label, float rootWidth, float y, int slotCount, Color iconColor, string iconResourceName)
++    private Image[] CreateInventoryRow(RectTransform panel, string rowName, string label, float y, int slotCount, Sprite sprite, bool compact)
+     {
++        float rootWidth = panel.sizeDelta.x;
+         GameObject rowObject = new GameObject(rowName);
+-        rowObject.transform.SetParent(inventoryHudRoot.transform, false);
++        rowObject.transform.SetParent(panel, false);
+
+         RectTransform rowRect = rowObject.AddComponent<RectTransform>();
+@@ -1490,13 +1546,15 @@ public class UIManager : MonoBehaviour
+         rowRect.sizeDelta = new Vector2(rootWidth, 44f);
+
+-        Text rowLabel = CreateText(rowObject.transform, $"{rowName}_Label", label, 20, TextAnchor.MiddleLeft, new Vector2(28f, 0f), new Vector2(112f, 36f));
++        // Keep the existing split-screen HUD label discoverable by the frame checks.
++        string labelName = compact && rowName == "NitroRow" ? "LocalPowerups" : $"{rowName}_Label";
++        Text rowLabel = CreateText(rowObject.transform, labelName, label, compact ? 23 : 20, TextAnchor.MiddleLeft, new Vector2(28f, 0f), new Vector2(148f, 36f));
+         rowLabel.rectTransform.anchorMin = rowLabel.rectTransform.anchorMax = rowLabel.rectTransform.pivot = new Vector2(0f, 0.5f);
+         rowLabel.color = new Color(1f, 1f, 1f, 0.92f);
+
+         Image[] icons = new Image[slotCount];
+-        float firstSlotX = -rootWidth * 0.5f + 164f;
++        float firstSlotX = -rootWidth * 0.5f + 200f;
+         for (int i = 0; i < slotCount; i++)
+         {
+-            icons[i] = CreateInventoryIcon(rowObject.transform, $"{rowName}_Slot_{i + 1:00}", new Vector2(firstSlotX + i * 52f, 0f), iconColor, iconResourceName);
++            icons[i] = CreateInventoryIcon(rowObject.transform, $"{rowName}_Slot_{i + 1:00}", new Vector2(firstSlotX + i * 52f, 0f), sprite);
+         }
+
+@@ -1504,5 +1562,5 @@ public class UIManager : MonoBehaviour
+     }
+
+-    private Image CreateInventoryIcon(Transform parent, string objectName, Vector2 anchoredPosition, Color iconColor, string iconResourceName)
++    private static Image CreateInventoryIcon(Transform parent, string objectName, Vector2 anchoredPosition, Sprite sprite)
+     {
+         GameObject slotObject = new GameObject(objectName);
+@@ -1524,7 +1582,7 @@ public class UIManager : MonoBehaviour
+
+         Image icon = iconObject.AddComponent<Image>();
+-        icon.color = iconColor;
++        icon.sprite = sprite;
++        icon.preserveAspect = true;
+         icon.raycastTarget = false;
+-        UiArtLibrary.ApplySimple(icon, iconResourceName);
+
+         RectTransform iconRect = icon.rectTransform;
+@@ -1538,5 +1596,5 @@ public class UIManager : MonoBehaviour
+         outline.effectColor = new Color(1f, 1f, 1f, 0.45f);
+         outline.effectDistance = new Vector2(2f, -2f);
+-        outline.useGraphicAlpha = false;
++        outline.useGraphicAlpha = true;
+
+         return icon;
+@@ -1551,10 +1609,8 @@ public class UIManager : MonoBehaviour
+
+         CreateInventoryHudIfNeeded(trackedInventory);
+-        UpdateInventoryIcons(nitroInventoryIcons, trackedInventory.NitroBoostCount, nitroIconColor);
+-        UpdateInventoryIcons(missileInventoryIcons, trackedInventory.MissileCount, missileIconColor);
+-        UpdateInventoryIcons(bombInventoryIcons, trackedInventory.BombCount, bombIconColor);
++        inventoryRows.Refresh(trackedInventory);
+     }
+
+-    private void UpdateInventoryIcons(Image[] icons, int filledCount, Color filledColor)
++    private static void UpdateInventoryIcons(Image[] icons, int filledCount, Color filledColor)
+     {
+         Color dimColor = new Color(filledColor.r * 0.22f, filledColor.g * 0.22f, filledColor.b * 0.22f, 0.42f);
+diff --git a/Assets/Scripts/WeaponPickup.cs b/Assets/Scripts/WeaponPickup.cs
+index 1b5f8dc..d6fd23e 100644
+--- a/Assets/Scripts/WeaponPickup.cs
++++ b/Assets/Scripts/WeaponPickup.cs
+@@ -4,6 +4,9 @@ using UnityEngine;
+ public class WeaponPickup : MonoBehaviour
+ {
++    public enum PickupType { Missile = 0, BlinkBeam = 1 }
++
+     [Header("Pickup Tuning")]
+-    [Tooltip("How long the missile pickup stays hidden after a racer collects it.")]
++    public PickupType pickupType = PickupType.Missile;
++    [Tooltip("How long the pickup stays hidden after a racer collects it.")]
+     public float respawnTime = 7f;
+
+@@ -32,5 +35,5 @@ public class WeaponPickup : MonoBehaviour
+             pickupLight.range = 4f;
+             pickupLight.intensity = 0.9f;
+-            pickupLight.color = pickupGlowColor;
++            pickupLight.color = pickupType == PickupType.BlinkBeam ? new Color(.35f,.24f,1f) : pickupGlowColor;
+         }
+         PickupLightBudget.Register(pickupLight,pickupCollider);
+@@ -63,11 +66,5 @@ public class WeaponPickup : MonoBehaviour
+         }
+
+-        CarWeaponController weaponController = racer.GetComponent<CarWeaponController>();
+-        if (weaponController == null)
+-        {
+-            weaponController = racer.AddComponent<CarWeaponController>();
+-        }
+-
+-        if (!weaponController.GiveMissile())
++        if (!GiveReward(racer))
+         {
+             return;
+@@ -84,4 +81,16 @@ public class WeaponPickup : MonoBehaviour
+     }
+
++    private bool GiveReward(GameObject racer)
++    {
++        if (pickupType == PickupType.BlinkBeam)
++        {
++            var inventory = racer.GetComponent<PlayerInventory>();
++            return inventory != null && inventory.AddBlinkBeam();
++        }
++        var weapons = racer.GetComponent<CarWeaponController>();
++        if (weapons == null) weapons = racer.AddComponent<CarWeaponController>();
++        return weapons.GiveMissile();
++    }
++
+     private void Collect()
+     {
+diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs
+index 67bca5c..5c6e3fa 100644
+--- a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs
++++ b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs
+@@ -695,5 +695,6 @@ namespace TurboToyRacers.TrackCore
+             out Quaternion rotation,
+             out float roadProgress,
+-            out string rejection)
++            out string rejection,
++            bool avoidStunts = false)
+         {
+             position = currentPosition;
+@@ -717,4 +718,9 @@ namespace TurboToyRacers.TrackCore
+                     continue;
+                 }
++                if (avoidStunts && TrackStuntRecord.IsProtected(file, validated.RoadDistance))
++                {
++                    rejection = "inside a stunt approach or exit";
++                    continue;
++                }
+
+                 position = validated.Position + Vector3.up * Settings.respawnHeightOffset;
