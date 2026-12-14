@@ -28,6 +28,14 @@ To use the update, start with the existing Unity 6000.5.1f1 project and its Blin
 
 Road and rail textures and new trackside models were generated with Meshy. The scenery normal maps here use the project's import sizes of 1024 pixels for landmarks and 512 for other props. The Unity materials and three mesh levels per prop are included.
 
+## Handling and race-day scenery
+
+The [Unity source patch](Unity/Racecraft/Racecraft.patch) lowers fully upgraded top speed by 25% across all 12 cars, including the top speed under nitro. Stock speeds are unchanged. Higher difficulties put more obstacles on the road, with room to pass on at least one side.
+
+The [art and sound files](Unity/Racecraft/Assets/) include 30 course-specific obstacles, track barriers, new grandstands, six pit crew roles, illuminated turn guides and 12 sounds. Watch for wildlife in the forest and jungle, changing light across the road and a slight shift in the chase camera as you corner. Human spectators and pit crews stay on dry ground. Abyssal Reef keeps its underwater camera tour.
+
+Start with the Unity 6000.5.1f1 project after the Blink Beam and track and car updates above. Back up the project and close Unity. From the project root, run `git apply --check <path-to-Racecraft.patch>` followed by `git apply <path-to-Racecraft.patch>`. Copy the contents of `Unity/Racecraft/Assets/` into the project's `Assets/` folder, including the supplied metadata, before reopening Unity. The Windows download above remains the December 13 playtest.
+
 ## Website
 
 The page is plain HTML, CSS and JavaScript with relative asset paths. Publish the repository root with GitHub Pages. There are no build dependencies, analytics or remote fonts.
