@@ -4,7 +4,7 @@ The game page for Turbo Toy Racers by Six Children Productions.
 
 **[Visit the game page](https://six-children-productions.github.io/turbo-toy-racers/)** · **[Windows download and release notes](https://github.com/Six-Children-Productions/turbo-toy-racers/releases/tag/v2026.12.13-playtest)**
 
-30 tracks, 12 cars, campaign progression, and local split-screen for up to four players. This repository contains the website and trailer. The playable Windows game is distributed as a GitHub Release; it is not a browser game.
+30 tracks, 12 cars, campaign progression, and local split-screen for up to four players. This repository contains the website, trailer and Unity source patches. The playable Windows game is distributed as a GitHub Release; it is not a browser game.
 
 ## Play
 
@@ -17,6 +17,16 @@ The first 15 tracks each start with a different song. Tracks 16–30 repeat the 
 The [Unity source patch](Unity/BlinkBeam/BlinkBeam.patch) adds Blink Beam to the race inventory. Press **R** or **Xbox Y** to move an eligible rival ahead of you onto clear road behind you. A blocked landing keeps the charge. Each driver can carry three charges, and each pickup in a row returns independently after seven seconds.
 
 The patch targets the existing Unity 6000.5.1f1 project and requires its private game assets, including the `Resources/BlinkBeam/Pickup` prefab. The Windows download above remains the December 13 playtest.
+
+## Track and car visuals
+
+The [Unity visual update](Unity/Visuals/TrackAndCarVisuals.patch) gives each of the 30 tracks its own road surface. Loops and corkscrews follow the road material through the curve. The patch also updates the rails, adds trackside scenery and loads more detailed versions of all 12 cars.
+
+The [Unity assets](Unity/Visuals/Assets) include the road and rail textures, 80 scenery models at three levels of detail, the car upgrades and the corrected opening movie. The green car is larger in the overhead shot at nine seconds, and the cars enter the shot already moving. The site trailer uses the new cut. The Windows download above remains the earlier playtest.
+
+To use the update, start with the existing Unity 6000.5.1f1 project and its Blink Beam changes. Close the Editor and back up the project. Run `git apply --check <path-to-patch>` and then `git apply <path-to-patch>` from the project root. Merge the contents of `Unity/Visuals/Assets/` into the project's `Assets/` folder, keeping the supplied Unity metadata. The opening movie replaces the previous file in `StreamingAssets/Video/`. The car prefabs reference the original vehicles and materials in the base project.
+
+Road and rail textures and new trackside models were generated with Meshy. The scenery normal maps here use the project's import sizes of 1024 pixels for landmarks and 512 for other props. The Unity materials and three mesh levels per prop are included.
 
 ## Website
 

@@ -1,0 +1,1904 @@
+diff --git a/Assets/ReefRoad/ReefWetRoad.cs b/Assets/ReefRoad/ReefWetRoad.cs
+index c121a63..bfd17b5 100644
+--- a/Assets/ReefRoad/ReefWetRoad.cs
++++ b/Assets/ReefRoad/ReefWetRoad.cs
+@@ -38,6 +38,7 @@ public static class ReefWetRoad
+
+         var material = new Material(shader) { name = "Reef wet asphalt with broken tire pairs" };
+         material.SetTexture("_Grain", grain);
++        material.SetTexture("_Aggregate", Resources.Load<Texture2D>("CircuitFinish/Surfaces/undersea_reef"));
+         material.SetFloat("_RoadWidth", track.File.roadWidth);
+         material.SetFloat("_ReefLength", track.CalculatedTrackLength);
+         lifetime.materials.Add(material);
+diff --git a/Assets/ReefRoad/Resources/ReefRoad/RubberAsphalt.shader b/Assets/ReefRoad/Resources/ReefRoad/RubberAsphalt.shader
+index d0925d8..be886e6 100644
+--- a/Assets/ReefRoad/Resources/ReefRoad/RubberAsphalt.shader
++++ b/Assets/ReefRoad/Resources/ReefRoad/RubberAsphalt.shader
+@@ -3,6 +3,7 @@ Shader "Turbo Toy Racers/Reef Duel/Rubbered wet asphalt"
+     Properties
+     {
+         [NoScaleOffset] _Grain ("Aggregate, slope XY, water retention", 2D) = "gray" {}
++        [NoScaleOffset] _Aggregate ("Marine stone aggregate", 2D) = "gray" {}
+         _RoadWidth ("Deck width in metres", Float) = 17
+         _ReefLength ("Lap distance in metres", Float) = 2160.76
+         [HideInInspector] _Cull ("Cull", Float) = 2
+@@ -28,6 +29,7 @@ Shader "Turbo Toy Racers/Reef Duel/Rubbered wet asphalt"
+             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
+
++            TEXTURE2D(_Aggregate);
+             TEXTURE2D(_Grain);
+             SAMPLER(sampler_Grain);
+             // Keep the original road's per-material layout for its depth and shadow passes.
+@@ -133,6 +135,9 @@ Shader "Turbo Toy Racers/Reef Duel/Rubbered wet asphalt"
+
+                 float grain = max(.46, 1.0 + ((grit.r-.5)*.95 + (chips.r-.5)*1.16)*lerp(1.0,.64,film));
+                 float3 pavement = lerp(float3(.060,.062,.068),float3(.023,.026,.033),film);
++                half3 stone = SAMPLE_TEXTURE2D(_Aggregate, sampler_Grain, m / 6.0).rgb;
++                half3 average = SAMPLE_TEXTURE2D_LOD(_Aggregate, sampler_Grain, float2(.5,.5), 12).rgb;
++                pavement *= clamp(1.0 + (stone-average)*1.5, .54, 1.65);
+                 pavement *= grain * (1.0 - .70*rubber);
+                 // Match the original painted edge guide in its original road coordinates.
+                 float stripe = 1.0-smoothstep(.006,.011,abs(abs(across-.5)-.46));
+diff --git a/Assets/Resources/CircuitFinish.meta b/Assets/Resources/CircuitFinish.meta
+new file mode 100644
+index 0000000..f625dcb
+--- /dev/null
++++ b/Assets/Resources/CircuitFinish.meta
+@@ -0,0 +1,8 @@
++fileFormatVersion: 2
++guid: 748c64e7c2c29ea4c90c84e0fd230b18
++folderAsset: yes
++DefaultImporter:
++  externalObjects: {}
++  userData:
++  assetBundleName:
++  assetBundleVariant:
+diff --git a/Assets/Resources/CircuitFinish/RaceAggregate.shader b/Assets/Resources/CircuitFinish/RaceAggregate.shader
+new file mode 100644
+index 0000000..8ad2217
+--- /dev/null
++++ b/Assets/Resources/CircuitFinish/RaceAggregate.shader
+@@ -0,0 +1,142 @@
++Shader "Turbo Toy Racers/Circuit/Rubber and aggregate"
++{
++    Properties
++    {
++        [NoScaleOffset] _Aggregate("Local aggregate", 2D) = "gray" {}
++        _NormalArray("Scanned stone normals", 2DArray) = "" {}
++        _TrackLength("Distance", Float) = 2200
++        _RoadWidth("Width", Float) = 16
++        _Film("Surface moisture", Range(0,1)) = .1
++        [HideInInspector] _Cull("Cull", Float) = 2
++    }
++    SubShader
++    {
++        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "Queue"="Geometry" }
++        Pass
++        {
++            Name "ForwardLit"
++            Tags { "LightMode"="UniversalForward" }
++            HLSLPROGRAM
++            #pragma target 3.5
++            #pragma vertex Vert
++            #pragma fragment Frag
++            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
++            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
++            #pragma multi_compile_fragment _ _SCREEN_SPACE_OCCLUSION
++            #pragma multi_compile _ _ADDITIONAL_LIGHTS
++            #pragma multi_compile_fragment _ _ADDITIONAL_LIGHT_SHADOWS
++            #pragma multi_compile_fog
++            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
++            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
++            TEXTURE2D(_Aggregate); SAMPLER(sampler_Aggregate);
++            TEXTURE2D_ARRAY(_NormalArray); SAMPLER(sampler_NormalArray);
++            float3 _TTRDiffuseFloor;
++            CBUFFER_START(UnityPerMaterial)
++                float _RoadWidth, _TrackLength, _Film, _Cull;
++            CBUFFER_END
++
++            struct Input { float3 position:POSITION; float3 normal:NORMAL; float2 uv:TEXCOORD0; float2 width:TEXCOORD1; };
++            struct Varying { float4 clip:SV_POSITION; float3 world:TEXCOORD0; half3 normal:TEXCOORD1;
++                             float4 road:TEXCOORD2; half fog:TEXCOORD3; half3 mean:TEXCOORD4; };
++            Varying Vert(Input v)
++            {
++                Varying o;
++                o.world = TransformObjectToWorld(v.position);
++                o.clip = TransformWorldToHClip(o.world);
++                o.normal = TransformObjectToWorldNormal(v.normal);
++                o.road = float4(v.uv*6, v.width.y<-.5 && v.width.x>1 ? v.width.x : _RoadWidth, v.width.y);
++                o.fog = ComputeFogFactor(o.clip.z);
++                o.mean = SAMPLE_TEXTURE2D_LOD(_Aggregate,sampler_Aggregate,float2(.5,.5),12).rgb;
++                return o;
++            }
++            // Work in the rolled road frame. An XZ projection would stretch vertically on a loop.
++            float3 PoreNormal(float3 N, float3 w, float2 uv, float2 slope)
++            {
++                float3 x=ddx(w), y=ddy(w);
++                float2 a=ddx(uv), b=ddy(uv);
++                float3 tx = x*b.y-y*a.y, ty = y*a.x-x*b.x;
++                float inv=rsqrt(max(1e-15,max(dot(tx,tx),dot(ty,ty))))*sign(a.x*b.y-a.y*b.x);
++                return normalize(N + (tx*slope.x+ty*slope.y)*inv*.245);
++            }
++            half4 Frag(Varying i):SV_Target
++            {
++                float2 m=i.road.xy;
++                float width=max(i.road.z,1.0);
++                float edge=min(m.x,width-m.x);
++                float s=m.y;
++                float x=m.x-width*.5;
++                // Break up the repeated grain with a second, independently rotated sample.
++                float2 rotated=float2(.8*m.x+.6*s,.8*s-.6*m.x);
++                half3 chips=SAMPLE_TEXTURE2D(_Aggregate,sampler_Aggregate,m/6.0).rgb;
++                half3 grit=SAMPLE_TEXTURE2D(_Aggregate,sampler_Aggregate,rotated/12.7).rgb;
++                half3 mean=i.mean;
++                half gray=max(.015h,dot(mean,half3(.25,.60,.15)));
++                half3 stone=lerp(lerp(chips,grit,.32),mean,.19);
++                #ifdef UNITY_COLORSPACE_GAMMA
++                    half target=.318h;
++                #else
++                    half target=.082h;
++                #endif
++                half3 dry=lerp(stone*clamp(target/gray,.39,2.3),target.xxx,.09);
++                float2 micro=SAMPLE_TEXTURE2D_ARRAY(_NormalArray,sampler_NormalArray,m/4.7,0).xy*2.-1.;
++                float3 n=PoreNormal(normalize(i.normal),i.world,m,micro);
++                half mottling = SAMPLE_TEXTURE2D(_Aggregate,sampler_Aggregate,m*float2(.031,.017)).g - mean.g;
++                half polished = SAMPLE_TEXTURE2D(_Aggregate,sampler_Aggregate,m*float2(.23,.009)).r - mean.r;
++                float wear=saturate(.47+polished*2.4+.21*sin(.104*s)+.14*cos(.21*s+.7*x));
++                float gritMask=saturate(.5+2.3*(grit.g-mean.g));
++                // The rubber line wanders with a pair of offset wheel tracks. Feather it at speed.
++                float2 paths = width*float2(.119*sin(.026*s+.8)+.047*sin(.084*s)-.062,
++                                           .14+.113*sin(.032*s-1.8)+.025*sin(.101*s));
++                float2 bands = x-paths;
++                float2 rut = abs(abs(bands)-float2(.58,.60));
++                float blur=clamp(fwidth(x),.015,.5);
++                float2 rubberRibs = 1-smoothstep(.07,.17+blur,rut);
++                float2 smudge = exp2(-bands*bands*float2(.33,.65));
++                float2 scatter = exp2(-rut*rut*4.4);
++                float2 intensity=saturate(float2(.5+.4*sin(.047*s)+.14*cos(.201*s),.4+.39*cos(.053*s+.6))+.6*polished);
++                float lay = saturate(dot((.40*rubberRibs+.56*scatter)*intensity,float2(.91,.67)));
++                float groove = saturate(dot(smudge,float2(.6,.38)));
++                float shoulder=1-smoothstep(.25,2.4,edge);
++                float rubber = saturate((.34*lay+.245*groove)*(.60+.74*wear))*smoothstep(.18,.9,edge);
++                float water=saturate(_Film*(.7+1.4*mottling+.52*polished+.55*shoulder));
++                half3 base=dry*(1+.21*mottling+.10*polished)*(1-rubber)*(1-.28*water);
++                base*=1-.33*(1-smoothstep(.01,.43,edge));
++                // Fine streaks inside the broader tire patches and irregular deposits at the edge.
++                float radial=min(rut.x,rut.y);
++                float ridges=smoothstep(.35,.9,cos(123*radial+gritMask*.52));
++                base*=1-.16*ridges*lay*saturate(1-blur*17);
++                half sediment=saturate(shoulder*1.65+1.74*mottling+polished-.78);
++                base=lerp(base,base*half3(.7,.6,.5)+half3(.155,.103,.058),sediment*gritMask);
++                base+=half3(.022,.016,.009)*shoulder*gritMask;
++                // Narrow tar joins, faded at long range to avoid temporal aliasing.
++                float joint=abs(frac((s+.045*gritMask+.025*x)/18.5+.23)-.5)*18.5;
++                base*=1-.42*(1-smoothstep(.014,.033+blur*.55,joint))*saturate(1-2.7*blur);
++                // Continue the edge stripe across the approach clearances and onto the rolled deck.
++                float paint=1-smoothstep(.084,.114+blur*.24,abs(edge-.49));
++                base=lerp(base,half3(.84,.84,.8)*(.82+.20*gritMask),paint);
++                InputData input=(InputData)0;
++                input.positionWS=i.world;
++                input.normalWS=n;
++                input.viewDirectionWS=SafeNormalize(GetWorldSpaceViewDir(i.world));
++                input.shadowCoord=TransformWorldToShadowCoord(i.world);
++                input.bakedGI=max(SampleSH(n),_TTRDiffuseFloor*(.83+.17*saturate(n.y)));
++                input.normalizedScreenSpaceUV=GetNormalizedScreenSpaceUV(i.clip);
++                input.shadowMask=half4(1,1,1,1);
++                SurfaceData data=(SurfaceData)0;
++                data.albedo=max(base,.004);
++                data.normalTS=half3(0,0,1);
++                data.occlusion=.92+.08*gritMask;
++                data.smoothness=clamp(.24+.08*gritMask+.16*groove+.36*water+.09*paint,.18,.8);
++                data.specular=half3(.04,.04,.04);
++                data.alpha=1;
++                half4 lit=UniversalFragmentPBR(input,data);
++                lit.rgb=MixFog(lit.rgb,i.fog);
++                return lit;
++            }
++            ENDHLSL
++        }
++        UsePass "Turbo Toy Racers/World Expansion Road/DepthOnly"
++        UsePass "Turbo Toy Racers/World Expansion Road/DepthNormals"
++        UsePass "Turbo Toy Racers/World Expansion Road/ShadowCaster"
++    }
++}
+diff --git a/Assets/Resources/CircuitFinish/RaceAggregate.shader.meta b/Assets/Resources/CircuitFinish/RaceAggregate.shader.meta
+new file mode 100644
+index 0000000..4989ca0
+--- /dev/null
++++ b/Assets/Resources/CircuitFinish/RaceAggregate.shader.meta
+@@ -0,0 +1,9 @@
++fileFormatVersion: 2
++guid: 98eb91d9f48ac0a4bb0a6df88a3cc2c5
++ShaderImporter:
++  externalObjects: {}
++  defaultTextures: []
++  nonModifiableTextures: []
++  userData:
++  assetBundleName:
++  assetBundleVariant:
+diff --git a/Assets/Resources/CircuitFinish/RolledEdge.shader b/Assets/Resources/CircuitFinish/RolledEdge.shader
+new file mode 100644
+index 0000000..5abc8dd
+--- /dev/null
++++ b/Assets/Resources/CircuitFinish/RolledEdge.shader
+@@ -0,0 +1,89 @@
++Shader "Turbo Toy Racers/Circuit/Rolled edge"
++{
++    Properties
++    {
++        _Enamel("Course color",Color)=(.85,.04,.02,1)
++        [NoScaleOffset] _Alloy("Brushed alloy",2D)="gray"{}
++        [NoScaleOffset] _EnamelWear("Enamel chips",2D)="white"{}
++        [HideInInspector] _Cull("Cull",Float)=0
++    }
++    SubShader
++    {
++        Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Opaque" "Queue"="Geometry" }
++        Pass
++        {
++            Name "ForwardLit"
++            Tags { "LightMode"="UniversalForward" }
++            Cull Off
++            HLSLPROGRAM
++            #pragma target 3.5
++            #pragma vertex Vert
++            #pragma fragment Frag
++            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
++            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
++            #pragma multi_compile_fog
++            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
++            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
++            TEXTURE2D(_Alloy); SAMPLER(sampler_Alloy);
++            TEXTURE2D(_EnamelWear); SAMPLER(sampler_EnamelWear);
++            CBUFFER_START(UnityPerMaterial)
++                half4 _Enamel;
++                float _Cull;
++            CBUFFER_END
++            struct A { float4 p:POSITION; float3 n:NORMAL; float2 uv:TEXCOORD0; };
++            struct V { float4 clip:SV_POSITION; float3 w:TEXCOORD0; half3 n:TEXCOORD1; float2 uv:TEXCOORD2; half fog:TEXCOORD3; };
++            V Vert(A a)
++            {
++                V v;
++                v.w=TransformObjectToWorld(a.p.xyz);
++                v.clip=TransformWorldToHClip(v.w);
++                v.n=TransformObjectToWorldNormal(a.n);
++                v.uv=a.uv;
++                v.fog=ComputeFogFactor(v.clip.z);
++                return v;
++            }
++            half4 Frag(V v, FRONT_FACE_TYPE face:FRONT_FACE_SEMANTIC):SV_Target
++            {
++                float station=v.uv.y;
++                float profile=v.uv.x;
++                float panel=frac(station/3.5);
++                float gap=min(panel,1-panel)*3.5;
++                float fw=clamp(fwidth(station),.01,.25);
++                half3 brushed=SAMPLE_TEXTURE2D(_Alloy,sampler_Alloy,v.uv*float2(.18,.125)).rgb;
++                half enamel=SAMPLE_TEXTURE2D(_EnamelWear,sampler_EnamelWear,v.uv*float2(.22,.38)).g;
++                bool guard=profile>9;
++                float2 local=float2((profile-2.5)*.425,gap-.17);
++                float screw=length(local);
++                float cap=(1-smoothstep(.032,.054+fw*.2,screw))*saturate(1-fw*5);
++                float seam=1-smoothstep(.018,.034+.45*fw,gap);
++                float lip=smoothstep(.2,.9,profile)*(1-smoothstep(4.25,4.95,profile));
++                half3 bare=brushed*.56;
++                float strip=step(.5,frac(station/7.0));
++                half3 paint=lerp(half3(.90,.895,.83),_Enamel.rgb,strip);
++                half3 col=lerp(bare,paint*clamp(enamel*1.14,.55,1.08),lip*smoothstep(.26,.68,enamel));
++                if(guard)
++                {
++                    float top=smoothstep(10.9,12.1,profile)*(1-smoothstep(13.0,14.1,profile));
++                    col=lerp(bare,brushed*1.41,top);
++                    float reflector=(1-smoothstep(.23,.28+fw,gap))*step(profile,14.8);
++                    col=lerp(col,lerp(_Enamel.rgb,half3(1,.94,.75),.36),reflector);
++                }
++                col=lerp(col,half3(.41,.44,.47),cap);
++                col*=1-seam*.69;
++                float3 n=normalize(v.n)*IS_FRONT_VFACE(face,1,-1);
++                float3 view=SafeNormalize(GetWorldSpaceViewDir(v.w));
++                Light sun=GetMainLight(TransformWorldToShadowCoord(v.w));
++                half3 light=sun.color*sun.shadowAttenuation*sun.distanceAttenuation;
++                float shine=pow(saturate(dot(n,SafeNormalize(view+sun.direction))),guard?42:58);
++                half3 rgb=col*(max(SampleSH(n),half3(.31,.32,.35))+light*saturate(dot(n,sun.direction))*.64);
++                rgb+=light*shine*(guard?.38:.23)*(1-seam);
++                rgb+=half3(.07,.08,.09)*pow(1-saturate(dot(n,view)),4);
++                return half4(MixFog(rgb,v.fog),1);
++            }
++            ENDHLSL
++        }
++        UsePass "Turbo Toy Racers/World Expansion Road/ShadowCaster"
++        UsePass "Turbo Toy Racers/World Expansion Road/DepthOnly"
++        UsePass "Turbo Toy Racers/World Expansion Road/DepthNormals"
++    }
++}
+diff --git a/Assets/Resources/CircuitFinish/RolledEdge.shader.meta b/Assets/Resources/CircuitFinish/RolledEdge.shader.meta
+new file mode 100644
+index 0000000..c543310
+--- /dev/null
++++ b/Assets/Resources/CircuitFinish/RolledEdge.shader.meta
+@@ -0,0 +1,9 @@
++fileFormatVersion: 2
++guid: b3a5858a3593b5f41b3402e36d56724a
++ShaderImporter:
++  externalObjects: {}
++  defaultTextures: []
++  nonModifiableTextures: []
++  userData:
++  assetBundleName:
++  assetBundleVariant:
+diff --git a/Assets/Scripts/CarModelLibrary.cs b/Assets/Scripts/CarModelLibrary.cs
+index 8545264..233b027 100644
+--- a/Assets/Scripts/CarModelLibrary.cs
++++ b/Assets/Scripts/CarModelLibrary.cs
+@@ -57,6 +57,12 @@ public static class CarModelLibrary
+         new ImportedAiModelInfo("Models/AIRacer4", "Models/AIRacer4Imported", "AIRacer4"),
+     };
+
++    private static GameObject LoadRosterModel(PlayableCarType carType)
++    {
++        var workshop = Resources.Load<GameObject>("Models/WorkshopCars/" + carType);
++        return workshop != null ? workshop : Resources.Load<GameObject>("Models/CleanCars/" + carType);
++    }
++
+     public static bool TryCreateImportedModel(
+         PlayableCarDefinition car,
+         Transform parent,
+@@ -66,7 +72,7 @@ public static class CarModelLibrary
+         float targetLength,
+         int layer)
+     {
+-        var clean = Resources.Load<GameObject>("Models/CleanCars/" + car.CarType);
++        var clean = LoadRosterModel(car.CarType);
+         if (clean != null)
+             return TryCreateModel(clean, car.DisplayName, parent, instanceName, localPosition, localRotation, targetLength, layer, true);
+         if (!TryGetImportedModelInfo(car.CarType, out ImportedCarModelInfo modelInfo))
+@@ -85,12 +91,12 @@ public static class CarModelLibrary
+
+     public static bool HasImportedModel(PlayableCarDefinition car)
+     {
+-        return Resources.Load<GameObject>("Models/CleanCars/" + car.CarType) != null || TryGetImportedModelInfo(car.CarType, out _);
++        return LoadRosterModel(car.CarType) != null || TryGetImportedModelInfo(car.CarType, out _);
+     }
+
+     public static bool ShouldCreateImportedOverlayWheels(PlayableCarDefinition car)
+     {
+-        return Resources.Load<GameObject>("Models/CleanCars/" + car.CarType) != null || TryGetImportedModelInfo(car.CarType, out _);
++        return LoadRosterModel(car.CarType) != null || TryGetImportedModelInfo(car.CarType, out _);
+     }
+
+     public static bool ShouldTrimImportedBuiltInWheels(PlayableCarDefinition car)
+@@ -138,7 +144,7 @@ public static class CarModelLibrary
+         }
+
+         var car = CarProgressionCatalog.GetCars()[safeIndex];
+-        var clean = Resources.Load<GameObject>("Models/CleanCars/" + car.CarType);
++        var clean = LoadRosterModel(car.CarType);
+         if (clean != null) return TryCreateModel(clean, car.DisplayName, parent, instanceName, localPosition, localRotation, targetLength, layer, true);
+         ImportedAiModelInfo modelInfo = ImportedAiModels[safeIndex % ImportedAiModels.Length];
+         GameObject prefab = LoadImportedPrefab(modelInfo);
+diff --git a/Assets/Scripts/CircuitFinish.cs b/Assets/Scripts/CircuitFinish.cs
+new file mode 100644
+index 0000000..3cb4ff4
+--- /dev/null
++++ b/Assets/Scripts/CircuitFinish.cs
+@@ -0,0 +1,220 @@
++using System.Collections.Generic;
++using TurboToyRacers.TrackCore;
++using UnityEngine;
++using UnityEngine.Rendering;
++
++// Cosmetic only. Use the finished road cross sections, including flares and jump cuts.
++// The race, recovery and AI systems continue to use the original colliders.
++public sealed class CircuitFinish : MonoBehaviour
++{
++    public Material Pavement { get; private set; }
++    Material rail;
++    readonly List<Mesh> meshes = new List<Mesh>();
++
++    public static void Install(TrackRuntimeBuildResult build)
++    {
++        var road = build.RoadSurface;
++        if (!road || !ProductionTrackBuilder.IsProduction(build.File) || road.GetComponent<CircuitFinish>()) return;
++        var file = build.File;
++        var surface = Resources.Load<Texture2D>("CircuitFinish/Surfaces/" + file.trackId);
++        var shader = Resources.Load<Shader>("CircuitFinish/RaceAggregate");
++        var edgeShader = Resources.Load<Shader>("CircuitFinish/RolledEdge");
++        var renderer = road.GetComponent<MeshRenderer>();
++        var filter = road.GetComponent<MeshFilter>();
++        if (!surface || !shader || !shader.isSupported || !edgeShader || !edgeShader.isSupported ||
++            !renderer || !filter || !filter.sharedMesh || !renderer.sharedMaterial)
++        {
++            Debug.LogWarning("[Circuit finish] Keeping authored finish for " + file.trackId);
++            return;
++        }
++
++        var finish = road.AddComponent<CircuitFinish>();
++        var pavement = new Material(shader) { name = file.trackId + " | rubbered racing line" };
++        pavement.SetTexture("_Aggregate", surface);
++        pavement.SetFloat("_RoadWidth", file.road.roadWidth);
++        pavement.SetFloat("_TrackLength", build.CalculatedTrackLength);
++        pavement.SetFloat("_Film", Film(file.trackId));
++        pavement.SetTexture("_NormalArray", renderer.sharedMaterial.GetTexture("_NormalArray"));
++        finish.Pavement = pavement;
++        renderer.sharedMaterial = pavement;
++
++        int expansion = WorldExpansionCatalog.Index(file.trackId);
++        finish.rail = new Material(edgeShader) { name = file.trackId + " | anodized guard and rub strip" };
++        finish.rail.SetColor("_Enamel", Enamel(file.trackId));
++        finish.rail.SetTexture("_Alloy", Resources.Load<Texture2D>("CircuitFinish/rolled_alloy"));
++        finish.rail.SetTexture("_EnamelWear", Resources.Load<Texture2D>("CircuitFinish/paint_enamel"));
++        // Reef already has its own upper rolled steel, stanchions, drainage and wet surface pass.
++        finish.RoadEdges(filter.sharedMesh, file, expansion >= 0 && file.trackId != "undersea_reef");
++        Debug.Log($"[Circuit finish] {file.trackId} / {surface.name} / {finish.meshes.Count} guard batches");
++    }
++
++    static float Film(string id)
++    {
++        switch (id)
++        {
++            case "jungle_canopy": case "waterfall_canyon": case "ocean_float": return .68f;
++            case "europa_ice": case "neptune_storm": case "alpine_summit": return .52f;
++            case "forest_wildlife": case "titan_lakes": case "garage_grand_prix": return .30f;
++            case "mars_canyon": case "desert_mirage": case "volcano_caldera": return 0;
++            default: return .12f;
++        }
++    }
++
++    static Color Enamel(string id)
++    {
++        switch (id)
++        {
++            case "earth_orbit": case "neptune_storm": case "alpine_summit": case "ocean_float":
++            case "waterfall_canyon": case "europa_ice": case "laundry_lane": return new Color(.055f,.53f,.88f);
++            case "jungle_canopy": case "forest_wildlife": case "army_battlefield": return new Color(.13f,.68f,.34f);
++            case "undersea_reef": case "nebula_cruise": case "pencil_case_pass": return new Color(.53f,.27f,.95f);
++            case "volcano_caldera": case "desert_mirage": case "venus_skies": case "mercury_basin":
++            case "titan_lakes": case "garage_grand_prix": case "lunar_outpost": return new Color(1,.46f,.055f);
++            default: return new Color(.9f,.065f,.055f);
++        }
++    }
++
++    readonly struct Section
++    {
++        public readonly Vector3 edge, outward, up;
++        public readonly float distance;
++        public Section(Vector3 edge, Vector3 outward, Vector3 up, float distance)
++        {
++            this.edge = edge;
++            this.outward = outward;
++            this.up = up;
++            this.distance = distance;
++        }
++        public Vector3 Point(Vector2 p) => edge + outward * p.x + up * p.y;
++    }
++
++    // Cross section in metres. The inner bead extends down to the deck to avoid
++    // a floating trim strip on the underside of a rolled stunt.
++    static readonly Vector2[] Sill = {
++        new Vector2(.015f,-.085f), new Vector2(.015f,.185f), new Vector2(.065f,.245f),
++        new Vector2(.49f,.245f), new Vector2(.54f,.19f), new Vector2(.54f,-.085f), new Vector2(.015f,-.085f)
++    };
++    static readonly Vector2[] Crown = {
++        new Vector2(.68f,.54f), new Vector2(.68f,.81f), new Vector2(.74f,.9f),
++        new Vector2(.86f,.9f), new Vector2(.92f,.81f), new Vector2(.92f,.54f), new Vector2(.68f,.54f)
++    };
++    static readonly Vector2[] Post = {
++        new Vector2(.42f,.08f), new Vector2(.42f,.18f), new Vector2(.69f,.24f),
++        new Vector2(.69f,.61f), new Vector2(.89f,.61f), new Vector2(.89f,.08f), new Vector2(.42f,.08f)
++    };
++
++    sealed class Batch
++    {
++        public readonly List<Vector3> points = new List<Vector3>();
++        public readonly List<Vector2> uv = new List<Vector2>();
++        public readonly List<int> indices = new List<int>();
++        public void Run(Section a, Section b, Vector2[] profile, float band)
++        {
++            int first = points.Count;
++            for (int i = 0; i < profile.Length; i++)
++            {
++                points.Add(a.Point(profile[i])); points.Add(b.Point(profile[i]));
++                uv.Add(new Vector2(band+i, a.distance)); uv.Add(new Vector2(band+i, b.distance));
++                if (i == 0) continue;
++                int v = first + 2*i;
++                indices.Add(v-2); indices.Add(v-1); indices.Add(v);
++                indices.Add(v); indices.Add(v-1); indices.Add(v+1);
++            }
++        }
++        public void Edge(Section a, Section b, bool upper, bool stunt)
++        {
++            Run(a,b,Sill,0);
++            if (!upper) return;
++            Run(a,b,Crown,10);
++            // Fit the clamp to its station instead of stretching it to the road sampling interval.
++            float d = Mathf.Ceil((a.distance-.001f)/5f)*5f;
++            if (d < a.distance-.002f || d >= b.distance-.001f) return;
++            float t = Mathf.InverseLerp(a.distance,b.distance,d);
++            Vector3 edge = Vector3.Lerp(a.edge,b.edge,t);
++            Vector3 step = (b.edge-a.edge).normalized * (stunt ? .092f : .135f);
++            Vector3 outDir = Vector3.Lerp(a.outward,b.outward,t).normalized;
++            Vector3 up = Vector3.Lerp(a.up,b.up,t).normalized;
++            Run(new Section(edge-step,outDir,up,d-.1f),new Section(edge+step,outDir,up,d+.1f),Post,20);
++        }
++    }
++
++    void RoadEdges(Mesh road, TrackStudioFile file, bool upper)
++    {
++        var vertices = road.vertices;
++        var uv = road.uv;
++        var faces = road.triangles;
++        var batch = new Batch();
++        Section At(int i,int side)
++        {
++            var dir = (vertices[i+1] - vertices[i]).normalized;
++            return new Section(vertices[i+side], side==0 ? -dir : dir, Vector3.up, uv[i].y*6f);
++        }
++        float next = 128;
++        // ProductionRoadBuilder emits a pair of triangles per surviving section.
++        for (int k=0; k+5<faces.Length; k+=6)
++        {
++            int i = faces[k], j = faces[k+1];
++            float middle = (uv[i].y + uv[j].y)*3f;
++            if (WithinStunt(file,middle)) continue;
++            if (middle >= next) { Flush(batch,transform); next = middle + 128; }
++            for (int side=0;side<2;side++) batch.Edge(At(i,side),At(j,side),upper,false);
++        }
++        Flush(batch,transform);
++    }
++
++    static bool WithinStunt(TrackStudioFile file, float station)
++    {
++        if (file.stunts != null)
++            foreach (var stunt in file.stunts)
++                if (stunt != null && station >= stunt.startDistance && station <= stunt.startDistance + stunt.roadSpan)
++                    return true;
++        return false;
++    }
++
++    public void StuntEdges(StuntSection section)
++    {
++        var batch = new Batch();
++        for (int side=-1;side<=1;side+=2)
++        {
++            Section previous = default;
++            for (int i=0;i<=240;i++)
++            {
++                float d = section.Length*i/240f;
++                var frame = section.At(d);
++                Vector3 outward = frame.right*side;
++                var edge = frame.position + outward*section.WidthAt(d)*.5f;
++                var current = new Section(transform.InverseTransformPoint(edge),transform.InverseTransformDirection(outward),
++                    transform.InverseTransformDirection(frame.up),section.RouteStart+d);
++                if (i>0) batch.Edge(previous,current,true,true);
++                if (batch.points.Count>46000) Flush(batch,transform);
++                previous=current;
++            }
++        }
++        Flush(batch,transform);
++    }
++
++    void Flush(Batch batch, Transform parent)
++    {
++        if (batch.points.Count==0) return;
++        var mesh = new Mesh { name="Guardrail profile" };
++        if (batch.points.Count>65535) mesh.indexFormat=IndexFormat.UInt32;
++        mesh.SetVertices(batch.points);
++        mesh.SetUVs(0,batch.uv);
++        mesh.SetTriangles(batch.indices,0);
++        mesh.RecalculateNormals();
++        mesh.RecalculateBounds();
++        meshes.Add(mesh);
++        var chunk = new GameObject("Track edge hardware",typeof(MeshFilter),typeof(MeshRenderer));
++        chunk.transform.SetParent(parent,false);
++        chunk.GetComponent<MeshFilter>().sharedMesh=mesh;
++        chunk.GetComponent<MeshRenderer>().sharedMaterial=rail;
++        batch.points.Clear();batch.indices.Clear();batch.uv.Clear();
++    }
++
++    void OnDestroy()
++    {
++        foreach (var mesh in meshes) if (mesh) Destroy(mesh);
++        if (rail) Destroy(rail);
++        if (Pavement) Destroy(Pavement);
++    }
++}
+diff --git a/Assets/Scripts/CircuitFinish.cs.meta b/Assets/Scripts/CircuitFinish.cs.meta
+new file mode 100644
+index 0000000..7f7908d
+--- /dev/null
++++ b/Assets/Scripts/CircuitFinish.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 81350c13375f42f45a2a8add4c797a48
+\ No newline at end of file
+diff --git a/Assets/Scripts/CourseSideScenery.cs b/Assets/Scripts/CourseSideScenery.cs
+new file mode 100644
+index 0000000..2056486
+--- /dev/null
++++ b/Assets/Scripts/CourseSideScenery.cs
+@@ -0,0 +1,641 @@
++using System.Collections.Generic;
++using TurboToyRacers.TrackCore;
++using UnityEngine;
++using Object = UnityEngine.Object;
++
++// Render-only landmarks and small compositions beside the circuit.
++// A scene is accepted as a unit. Never move furniture, remove a plant or touch track data to fit it.
++public static class CourseSideScenery
++{
++    public const string RootName = "Course-side vignettes";
++    const float RoadMargin = 3.5f;
++    static readonly float[] Search = { 0, 15, -15, 35, -35, 60, -60, 88, -88, 111, -111 };
++
++    public static void Install(TrackRuntimeBuildResult build)
++    {
++        if (build?.File?.road == null || !build.Root || !ProductionTrackBuilder.IsProduction(build.File)
++            || build.Root.transform.Find(RootName)) return;
++        var scenes = ForCourse(build.File.trackId);
++        if (scenes == null) return;
++        var samples = TrackGeometryUtility.BuildSamples(build.File.road, 32);
++        if (samples.Count < 2) return;
++        RaceLoadTrace.Mark("scenery.begin");
++        var planner = new Planner(build, samples);
++        RaceLoadTrace.Mark("scenery.clearance-index");
++        planner.PlaceFeature();
++        planner.PlaceVista();
++        for (int i = 0; i < scenes.Length; i++)
++            planner.Place(scenes[i], i);
++        planner.Report();
++        RaceLoadTrace.Mark("scenery.complete");
++    }
++
++    sealed class Planner
++    {
++        readonly TrackStudioFile file;
++        readonly List<TrackRuntimeRoadSample> route;
++        readonly RaceDayPitSurface terrain;
++        readonly RaceDaySceneClearance clearance;
++        readonly Transform root;
++        readonly List<Vector3> sites = new List<Vector3>();
++        readonly List<string> details = new List<string>();
++        readonly int theme;
++
++        internal Planner(TrackRuntimeBuildResult build, List<TrackRuntimeRoadSample> samples)
++        {
++            file = build.File;
++            route = samples;
++            theme = WorldExpansionCatalog.Index(file.trackId);
++            var parent = build.Root.transform;
++            terrain = WorldExpansionEnvironment.IsFloating(theme) ? null : RaceDayPitSurface.Find(parent);
++            clearance = RaceDaySceneClearance.Capture(parent);
++            root = new GameObject(RootName).transform;
++            root.SetParent(parent, false);
++        }
++
++        internal void Report()
++        {
++            clearance.TracePreparation("scenery.obstacles");
++            Debug.Log("[Course scenery] " + file.trackId + " groups=" + sites.Count +
++                " stations (m) " + string.Join(", ", details));
++        }
++
++        internal void PlaceFeature()
++        {
++            const string folder = "CourseSideScenery/";
++            string feature = folder + "hero_" + file.trackId;
++            string accent = folder + "support_" + file.trackId;
++            bool organic = theme == 0 || theme == 1 || theme == 2 || theme == 4 || theme == 7 || theme == 19;
++            float size = theme == 7 ? 4.4f : theme == 6 ? 7.5f :
++                WorldExpansionEnvironment.IsFloating(theme) ? 10.8f : theme < 0 ? 6.2f : 6.5f;
++            // Let the opening jungle stunt finish before the macaw comes into view.
++            float station = theme == 1 ? .232f : .163f;
++            var hero = new Prop(feature, size, theme == 10 ? -39 : -18, organic, 0, 1.2f);
++            var support = new Prop(accent, size * .58f, 26, organic || theme == 12 || theme == 15, 0, 3.8f);
++            bool full = hero.Prepare(), paired = support.Prepare();
++            if (full && paired)
++            {
++                if (Place(new Scene(station, "Feature pair", hero, support), 4)) return;
++                // Try the next clear section at a smaller scale, keeping all guards.
++                hero.Reduce(.84f);
++                support.Reduce(.84f);
++                if (Place(new Scene(.405f, "Feature pair", hero, support), 4)
++                    || Place(new Scene(station, "Feature pair", hero, support), 4)) return;
++            }
++            if (full) Place(new Scene(station, "Feature", hero), 4);
++            if (paired) Place(new Scene(.405f, "Companion", support), 4);
++        }
++
++        internal void PlaceVista()
++        {
++            if (theme < 0) return;
++            // Reserve a different sector for a second silhouette. Move off the
++            // landing runouts in the desert, on Mercury, and at the ocean crossing.
++            float station = theme == 2 || theme == 14 || theme == 18 ? .747f :
++                theme == 6 || theme == 13 ? .626f : theme == 3 ? .719f : .68f;
++            bool organic = theme == 0 || theme == 1 || theme == 4 || theme == 7 || theme == 12
++                || theme == 14 || theme == 15 || theme == 19;
++            float size = theme == 7 ? 5.1f : theme == 6 ? 11f :
++                WorldExpansionEnvironment.IsFloating(theme) ? 12.4f : 6.5f;
++            var vista = new Prop("CourseSideScenery/vista_" + file.trackId, size,
++                theme == 6 ? 37 : 19, organic, 0, 2.2f);
++            if (!vista.Prepare()) return;
++            if (Place(new Scene(station, "Vista", vista), 5)) return;
++            vista.Reduce(.82f);
++            if (!Place(new Scene(station, "Vista", vista), 5))
++                Place(new Scene(.912f, "Vista", vista), 5);
++        }
++
++        internal bool Place(Scene scene, int index)
++        {
++            foreach (var part in scene.parts)
++            {
++                if (!part.Prepare()) return false;
++                // Limit the actual height, including every LOD, before computing
++                // offsets. Floating scenes are suspended from their top edge or keel.
++                if (WorldExpansionEnvironment.IsFloating(theme)) continue;
++                float limit = theme == 7 ? 4.25f : theme < 0 ? 6.1f : 5.7f;
++                if (part.half.y * 2f > limit) part.Reduce(limit / (part.half.y * 2f));
++            }
++
++            // Work in the local frame of the composition. The foreground items flank
++            // the focal piece with unequal offsets. Use actual mesh extents, not the
++            // prefab pivot or a guessed radius, to keep the pieces apart.
++            var lead = scene.parts[0];
++            var near = scene.parts.Length > 1 ? scene.parts[1] : null;
++            var far = scene.parts.Length > 2 ? scene.parts[2] : null;
++            lead.along = 0;
++            if (near != null) near.along = -lead.half.x - near.half.x - .35f;
++            if (far != null) far.along = lead.half.x + far.half.x + .55f;
++            float shoulder = Mathf.Max(lead.half.z, (near?.half.z ?? 0) + 1.2f, (far?.half.z ?? 0) + .45f);
++            float target = scene.fraction * file.calculatedTrackLength;
++            foreach (float shift in Search)
++            {
++                float station = target + shift;
++                if (station < 90 || station > file.calculatedTrackLength - 110 ||
++                    TrackStuntRecord.IsProtected(file, station, 38) || NearJump(station)) continue;
++                var sample = ProductionJumpBuilder.At(route, station);
++                if (!Spaced(sample.Position)) continue;
++                int preferred = (index + theme) % 2 == 0 ? 1 : -1;
++                for (int attempt = 0; attempt < 4; attempt++)
++                {
++                    int side = attempt % 2 == 0 ? preferred : -preferred;
++                    var facing = Quaternion.LookRotation(-sample.Right * side);
++                    float gap = (index == 5 ? 9.5f : 6.5f) + (attempt < 2 ? 0 : 5);
++                    float distance = file.roadWidth * .5f + shoulder + gap;
++                    var center = sample.Position + sample.Right * (side * distance);
++                    if (!Fit(lead, center, facing, sample.Position.y)
++                        || near != null && !Fit(near, center + facing * Vector3.forward * 1.2f, facing, sample.Position.y)
++                        || far != null && !Fit(far, center + facing * Vector3.forward * .45f, facing, sample.Position.y)) continue;
++
++                    var group = new GameObject(scene.name).transform;
++                    group.SetParent(root, false);
++                    group.SetPositionAndRotation(center, facing);
++                    foreach (var part in scene.parts) part.Show(group, facing);
++                    sites.Add(sample.Position);
++                    details.Add(scene.name + "@" + Mathf.RoundToInt(sample.Distance) + (side < 0 ? "L" : "R"));
++                    return true;
++                }
++            }
++            return false;
++        }
++
++        bool Spaced(Vector3 position)
++        {
++            foreach (var site in sites)
++                if ((position - site).sqrMagnitude < 78 * 78) return false;
++            return true;
++        }
++
++        bool NearJump(float station)
++        {
++            foreach (var gap in ProductionJumpBuilder.Gaps(file))
++                if (station > gap.startDistance - 52f && station < Mathf.Max(gap.endDistance + 100f, gap.taperUntil + 30f)) return true;
++            return false;
++        }
++
++        bool Fit(Prop part, Vector3 center, Quaternion facing, float roadY)
++        {
++            var point = center + facing * Vector3.right * part.along;
++            float bottom;
++            if (theme == 6)
++            {
++                // The Sloop50 hull has a measured waterline, distinct from its keel.
++                float draft = part.path == Sloop ? .285f * part.planar / 1.1115f :
++                    part.path == "CourseSideScenery/vista_ocean_float" ? part.half.y * .34f :
++                    part.path == "CourseSideScenery/hero_ocean_float" ? part.half.y * .32f :
++                    Mathf.Min(.38f, part.half.y * .38f);
++                bottom = -7f - draft;
++            }
++            else if (WorldExpansionEnvironment.IsFloating(theme))
++            {
++                // The balloon fleets, orbital hardware and rock fragments float below
++                // the course, staggered in depth as well as in the horizontal plane.
++                bottom = roadY - part.half.y * 2f - part.drop;
++            }
++            else
++            {
++                if (terrain == null || !terrain.Height(point, out float floor)) return false;
++                if (theme != 7 && floor < roadY - 4.6f) return false;
++                float low = floor, high = floor;
++                for (int corner = 0; corner < 4; corner++)
++                {
++                    var offset = new Vector3((corner & 1) == 0 ? -part.half.x : part.half.x, 0,
++                        (corner & 2) == 0 ? -part.half.z : part.half.z);
++                    if (!terrain.Height(point + facing * (offset * .72f), out float y)) return false;
++                    low = Mathf.Min(low, y);
++                    high = Mathf.Max(high, y);
++                }
++                // Let rock and plant bases bed into gentle slopes, keep rigid props level.
++                if (high - low > (part.natural ? Mathf.Min(1.1f, part.half.y * .65f) : .24f)) return false;
++                bottom = low - (part.natural ? Mathf.Min(.22f, part.half.y * .09f) : .01f);
++            }
++
++            point.y = bottom + part.half.y;
++            float top = point.y + part.half.y;
++            if (top > roadY + 6f || (theme == 7 && top > -4.1f)) return false;
++            var bounds = part.WorldBounds(facing, point);
++
++            // Preserve a camera ray even from the outer driving line at full steering
++            // lock. At 24-27 m back and 28-30 m up the ray rises faster than 1:1.
++            // Reserve extra room at adjacent sections, including looping approaches.
++            float radius = new Vector2(bounds.extents.x, bounds.extents.z).magnitude;
++            float halfRoad = file.roadWidth * .5f;
++            float edgeX = halfRoad + RoadMargin + bounds.extents.x;
++            float edgeZ = halfRoad + RoadMargin + bounds.extents.z;
++            foreach (var sample in route)
++            {
++                Vector3 delta = bounds.center - sample.Position;
++                float d2 = delta.x * delta.x + delta.z * delta.z;
++                if (d2 > 70f * 70f) continue;
++                // Reject obvious overlaps before the full segment and landing tests.
++                if (Mathf.Abs(delta.x) <= edgeX && Mathf.Abs(delta.z) <= edgeZ) return false;
++                float margin = Mathf.Max(RoadMargin, top - sample.Position.y + 1.2f);
++                float limit = radius + halfRoad + margin;
++                if (d2 < limit * limit) return false;
++                if (d2 < (36f + radius) * (36f + radius) && TrackStuntRecord.IsProtected(file, sample.Distance)) return false;
++            }
++
++            if (!CleanScenery20.RouteClear(file, route, bounds, RoadMargin)) return false;
++
++            // The support face may be part of a static draw call. Leave only its
++            // contact strip out of the triangle test for existing furniture and scenery.
++            float contact = Mathf.Min(.28f, part.half.y * .45f);
++            if (theme == 6) contact = Mathf.Max(contact, -6.92f - bottom);
++            // A table can pass above both parts without touching them. Keep the
++            // view down to the breakfast plate and syrup clear of work surfaces.
++            float headroom = file.trackId == "kitchen_counter_rally" && part.imported
++                ? Mathf.Max(0, roadY + 8f - top) : 0;
++            var size = part.half * 2f;
++            size.y += headroom - contact;
++            if (size.y <= 0 || !clearance.IsBoxClear(point, facing,
++                new Bounds(Vector3.up * ((contact + headroom) * .5f), size), out _)) return false;
++            part.center = point;
++            return true;
++        }
++    }
++
++    sealed class Prop
++    {
++        internal readonly string path;
++        internal readonly bool natural;
++        internal readonly float drop;
++        readonly float span;
++        internal readonly bool imported;
++        readonly Quaternion turn;
++        GameObject prefab;
++        MeshFilter[] meshes;
++        float scale;
++        Vector3 offset;
++        internal Vector3 center, half;
++        internal float along, planar;
++
++        internal Prop(string path, float span, float yaw, bool natural = false, float roll = 0, float drop = 2)
++        {
++            this.path = path;
++            this.span = span;
++            this.natural = natural;
++            this.drop = drop;
++            // The FBX axis bake places the front of each imported model along local -Z.
++            imported = path.StartsWith("CourseSideScenery/", System.StringComparison.Ordinal);
++            turn = Quaternion.Euler(0, imported ? yaw + 180f : yaw, roll);
++            // The print stack was authored on edge. Lay it image side up.
++            if (path == "CourseSideScenery/support_desktop_dash") turn *= Quaternion.Euler(90, 0, 0);
++        }
++
++        internal bool Prepare()
++        {
++            if (scale > 0) return true;
++            prefab = Resources.Load<GameObject>(path);
++            if (!prefab || prefab.GetComponentInChildren<Collider>(true)
++                || prefab.GetComponentInChildren<Rigidbody>(true) || prefab.GetComponentInChildren<Behaviour>(true))
++                return false;
++            meshes = prefab.GetComponentsInChildren<MeshFilter>(true);
++            if (meshes.Length == 0) return false;
++            // Recenter on actual imported geometry, including all authored LODs.
++            var native = Measure(Quaternion.identity);
++            planar = Mathf.Max(native.size.x, native.size.z);
++            float dimension = path == Sloop ? planar : Mathf.Max(planar, native.size.y);
++            if (dimension < .0001f || !float.IsFinite(dimension)) return false;
++            scale = span / dimension;
++            planar *= scale;
++            var turned = Measure(turn);
++            half = turned.extents * scale;
++            offset = turned.center * scale;
++            return true;
++        }
++
++        internal void Reduce(float ratio)
++        {
++            scale *= ratio;
++            planar *= ratio;
++            half *= ratio;
++            offset *= ratio;
++        }
++
++        Bounds Measure(Quaternion rotation)
++        {
++            var parent = Matrix4x4.TRS(Vector3.zero, rotation, prefab.transform.localScale)
++                * prefab.transform.worldToLocalMatrix;
++            var result = new Bounds();
++            bool first = true;
++            foreach (var filter in meshes)
++            {
++                if (!filter.sharedMesh) continue;
++                var matrix = parent * filter.transform.localToWorldMatrix;
++                var b = filter.sharedMesh.bounds;
++                for (int i = 0; i < 8; i++)
++                {
++                    var v = matrix.MultiplyPoint3x4(new Vector3((i & 1) == 0 ? b.min.x : b.max.x,
++                        (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z));
++                    if (first) { result = new Bounds(v, Vector3.zero); first = false; }
++                    else result.Encapsulate(v);
++                }
++            }
++            return result;
++        }
++
++        internal Bounds WorldBounds(Quaternion facing, Vector3 position)
++        {
++            var b = Measure(facing * turn);
++            return new Bounds(position - facing * offset + b.center * scale, b.size * scale);
++        }
++
++        internal void Show(Transform parent, Quaternion facing)
++        {
++            var item = Object.Instantiate(prefab, parent, false);
++            item.name = prefab.name;
++            item.transform.localScale = prefab.transform.localScale * scale;
++            item.transform.SetPositionAndRotation(center - facing * offset, facing * turn);
++            if (!imported) return;
++            // Geometry reduction can shift a foot or rim. Seat every detail level
++            // on the same support plane, within the already-cleared envelope.
++            foreach (Transform level in item.transform)
++            {
++                var renderer = level.GetComponentInChildren<MeshRenderer>();
++                if (renderer) level.position += Vector3.up * (center.y - half.y - renderer.bounds.min.y);
++            }
++            var group = item.GetComponent<LODGroup>();
++            if (group) group.RecalculateBounds();
++        }
++    }
++
++    sealed class Scene
++    {
++        internal readonly float fraction;
++        internal readonly string name;
++        internal readonly Prop[] parts;
++        internal Scene(float fraction, string name, params Prop[] parts)
++        {
++            this.fraction = fraction;
++            this.name = name;
++            this.parts = parts;
++        }
++    }
++
++    const string Sloop = "TrackPolish/Native50/TTR_ClassicSloop50";
++    static Prop Scan(string id, float span, float yaw = 0, float roll = 0) =>
++        new Prop("TrackPolish/Scanned/Props/" + id, span, yaw, false, roll);
++    static Prop Native(string id, float span, float yaw = 0) =>
++        new Prop("TrackPolish/Native50/TTR_" + id, span, yaw);
++    static Prop Botanical(string id, float span, float yaw = 0) =>
++        new Prop("TrackPolish/Scanned/Botanical/" + id, span, yaw, true);
++    static Prop Forest(string id, float span, float yaw) =>
++        new Prop("JungleRainforest/Props/rainforest_" + id, span, yaw, true);
++    static Prop Clean(string id, float span, float yaw = 0) =>
++        new Prop("CleanScenery20/" + id, span, yaw, !id.StartsWith("Attic") && !id.StartsWith("Bedroom") && !id.StartsWith("Basement"));
++    static Prop Rock(string id, float span, float yaw = 0) =>
++        new Prop("Art50/Props/scanned_" + id, span, yaw, true);
++    static Prop World(string id, float span, float yaw = 0, float drop = 2, float roll = 0) =>
++        new Prop("WorldExpansion/Props/" + id, span, yaw, false, roll, drop);
++    static Prop Natural(string id, float span, float yaw = 0) =>
++        new Prop("WorldExpansion/Props/" + id, span, yaw, true);
++
++    static Scene[] ForCourse(string id)
++    {
++        switch (id)
++        {
++            case "bedroom_speedway":
++                return new[]
++                {
++                    new Scene(.055f, "Sunday cartoons", Native("EngineeredRadio50", 5.8f, -15), Scan("throw_pillows_01", 9.5f, 28), Scan("rubber_duck_toy", 4, -35)),
++                    new Scene(.303f, "Bedtime tales", Native("ClothboundLibrary50", 8, 18), Clean("BedroomStarShadeLamp", 5.2f, -12), Scan("alarm_clock_01", 3.5f, -22)),
++                    new Scene(.526f, "Grand prix plans", Native("RacingSketchbook50", 11, -18), Scan("stationery_eraser50", 2, 18), Scan("stationery_drawing_tools50", 6, 35)),
++                    new Scene(.796f, "The sleepover", Scan("wicker_basket_02", 8, -25), Scan("throw_pillows_01", 11, 36), Scan("potted_plant_02", 5.8f, 60)),
++                };
++            case "garage_grand_prix":
++                return new[]
++                {
++                    new Scene(.067f, "On the jack", Native("HydraulicTrolleyJack50", 10, -4), Scan("old_tyre", 5, 81), Native("ServiceToolbox50", 6, 19)),
++                    new Scene(.297f, "Radio repairs", Scan("retro_multimeter", 4.5f, -14), Scan("Drill_01", 4, 35), Native("EngineeredRadio50", 5, -7)),
++                    new Scene(.511f, "Enamel workshop", Scan("spray_paint_bottles", 5, 10), Scan("cardboard_box_01", 8, 24), Scan("metal_toolbox", 7, -10)),
++                    new Scene(.888f, "Tyre swap", Scan("old_tyre", 5.5f, 15), Scan("adjustable_wrench", 4.5f, 62, 90), Scan("tool_cart", 6.4f, -19)),
++                };
++            case "desktop_dash":
++                return new[]
++                {
++                    new Scene(.085f, "Missed deadline", Native("StudioKeyboard50", 10, -13), Scan("alarm_clock_01", 3.8f, -7), Native("StudioMouse50_Final", 3.2f, 7)),
++                    new Scene(.331f, "Drawing break", Native("RacingSketchbook50", 9, -17), Scan("potted_plant_02", 4.8f, 42), Scan("stationery_pencilcup_filled50", 5, -12)),
++                    new Scene(.548f, "Reference books", Native("ClothboundLibrary50", 6, 9), Scan("stationery_drawing_tools50", 5, 21), Scan("desk_lamp_arm_01", 6.1f, -34)),
++                    new Scene(.857f, "Lunch over drawings", Native("WatercolorFieldBox50", 7, 14), Scan("stationery_eraser50", 2.1f, 25), Scan("food_apple_01", 2.5f, -20)),
++                };
++            case "kitchen_counter_rally":
++                return new[]
++                {
++                    new Scene(.091f, "Apple pie prep", Scan("wooden_cutting_board", 8, -8), Scan("food_apple_01", 2, 18), Scan("wooden_spoon", 5, 45)),
++                    new Scene(.327f, "Soup on the go", Scan("pot_enamel_01", 6, 31), Scan("wooden_bowl_02", 4, 23), Scan("brass_pot_01", 4.5f, -21)),
++                    new Scene(.536f, "Fresh from the garden", Scan("wicker_basket_02", 7, 18), Scan("food_apple_01", 2.5f, -21), Scan("potted_plant_01", 5.4f, 37)),
++                    new Scene(.834f, "Afternoon tea", Scan("vintage_electric_kettle", 5.3f, -35), Scan("carved_wooden_plate", 6, -16), Scan("food_apple_01", 2, 29)),
++                };
++            case "toy_box_turnpike":
++                return new[]
++                {
++                    new Scene(.094f, "Pond explorers", Scan("rubber_duck_toy", 4.6f, 32), Scan("rubber_duck_toy", 2.4f, 8), Botanical("grass_medium_01_v2", 2.2f, 8)),
++                    new Scene(.295f, "Back garden picnic", Scan("wicker_basket_01", 8, -20), Botanical("flower_gazania_v4", 4, 72), Scan("food_apple_01", 2.1f, 10)),
++                    new Scene(.573f, "Toys on charge", Native("EngineeredRadio50", 4.4f, 23), Native("ServiceToolbox50", 6, -16), Scan("old_tyre", 4.7f, 14)),
++                    new Scene(.783f, "Woodland fort", World("mushroom_cluster", 4.2f, 55), Botanical("fern_02_v2", 5, 8), Scan("wooden_bucket_01", 6, -7)),
++                };
++            case "pencil_case_pass":
++                return new[]
++                {
++                    new Scene(.091f, "First draft", Native("RacingSketchbook50", 10, 11), Scan("stationery_drawing_tools50", 6, 39), Scan("stationery_eraser50", 2, 12)),
++                    new Scene(.266f, "Color study", Native("WatercolorFieldBox50", 9, -13), Scan("stationery_pencilcup_filled50", 5, -12), Scan("food_apple_01", 2.4f, 73)),
++                    new Scene(.531f, "Find the blue pencil", Scan("stationery_pencilcup_filled50", 5.1f, 72), Scan("desk_lamp_arm_01", 6, -36), Scan("stationery_drawing_tools50", 5, 8)),
++                    new Scene(.874f, "Class begins", Native("ClothboundLibrary50", 7.2f, 16), Scan("alarm_clock_01", 3.5f, 3), Scan("stationery_eraser50", 2.2f, -15)),
++                };
++            case "basement_blastway":
++                return new[]
++                {
++                    new Scene(.087f, "Maintenance shift", Scan("portable_generator", 7, -25), Scan("Drill_01", 4.3f, -17), Scan("metal_toolbox", 6.8f, 16)),
++                    new Scene(.278f, "Pipe repair", Clean("BasementFlangedValvePipe", 8, 12), Scan("adjustable_wrench", 4.8f, 79, 90), Scan("wooden_bucket_01", 5, 19)),
++                    new Scene(.571f, "Test bench overflow", Scan("retro_multimeter", 4.8f, -11), Scan("cardboard_box_01", 7.5f, 28), Native("ServiceToolbox50", 6, -10)),
++                    new Scene(.806f, "Long forgotten cargo", Scan("Barrel_02", 6.4f, 13), Clean("AtticBraidedRopeCoil", 4.7f, 80), Scan("old_tyre", 4.9f, 72)),
++                };
++            case "laundry_lane":
++                return new[]
++                {
++                    new Scene(.063f, "Duck wash", Scan("wooden_bucket_01", 5.7f, 12), Scan("rubber_duck_toy", 2.6f, -27), Scan("multi_cleaner_bottle", 4.5f, -11)),
++                    new Scene(.318f, "Spring cleaning", Scan("wicker_basket_01", 7.8f, -15), Scan("bleach_bottle", 4, 18), Scan("multi_cleaner_bottle", 4.4f, -25)),
++                    new Scene(.582f, "Pair of pillows", Scan("throw_pillows_01", 8.2f, 28), Scan("wicker_basket_02", 7, -12), Scan("rubber_duck_toy", 2.6f, -41)),
++                    new Scene(.838f, "Linen closet", Scan("wicker_basket_02", 7, 42), Scan("potted_plant_01", 5.7f, 70), Scan("wicker_basket_01", 6.5f, -25)),
++                };
++            case "craft_table_circuit":
++                return new[]
++                {
++                    new Scene(.079f, "Miniature village", Native("MiniatureWorkshopHouse50", 7, -19), Scan("spray_paint_bottles", 4.6f, 25), Scan("stationery_pencilcup_filled50", 4, -15)),
++                    new Scene(.259f, "Plein air study", Native("WatercolorFieldBox50", 9, -11), Scan("wooden_bowl_02", 4.2f, -14), Scan("stationery_drawing_tools50", 6, 16)),
++                    new Scene(.579f, "Paper plans", Native("RacingSketchbook50", 10, 15), Scan("stationery_eraser50", 2, 34), Scan("stationery_pencilcup_filled50", 4, 63)),
++                    new Scene(.808f, "Pottery class", Scan("brass_pot_02", 4.7f, 23), Scan("potted_plant_02", 5.8f, -24), Scan("brass_pot_01", 3.6f, 6)),
++                };
++            case "attic_airstrip":
++                return new[]
++                {
++                    new Scene(.072f, "Crate of memories", Scan("vintage_suitcase", 9, -16), Clean("AtticBraidedRopeCoil", 5, 68), Native("ClothboundLibrary50", 5.5f, 17)),
++                    new Scene(.253f, "Stargazer", Native("BrassObservatory50", 6, 8), Clean("AtticBrassMagnifierStand", 4.2f, 28), Native("RacingSketchbook50", 7.6f, -14)),
++                    new Scene(.558f, "Lost and found", Clean("AtticRolledPersianRug", 10, 8), Scan("cardboard_box_01", 7.4f, -15), Scan("alarm_clock_01", 3.5f, 6)),
++                    new Scene(.829f, "The listening nook", Native("WindupGramophone50", 6.2f, -3), Scan("throw_pillows_01", 8.5f, 32), Scan("wicker_basket_01", 6.8f, -21)),
++                };
++            case "volcano_caldera":
++                return new[]
++                {
++                    new Scene(.062f, "Cooling columns", Clean("CalderaColumnarBasaltV2", 7, -13), Rock("weathered_boulder", 4, 18), Natural("basalt_crag", 5.7f, 89)),
++                    new Scene(.297f, "Ejected fragments", Natural("basalt_crag", 8, 103), Natural("asteroid_chunk", 3.1f, 46), Rock("weathered_boulder", 5.8f, -7)),
++                    new Scene(.566f, "Volcanic survey", World("radar_dish", 5, -15), Rock("weathered_boulder", 3.5f, 85), World("solar_array", 7, 33)),
++                    new Scene(.832f, "Fractured ridge", Rock("weathered_boulder", 9, 16), Clean("CalderaColumnarBasaltV2", 5.6f, 100), Rock("weathered_boulder", 4, 38)),
++                };
++            case "jungle_canopy":
++                return new[]
++                {
++                    new Scene(.069f, "Bromeliad nursery", Forest("monstera_bank", 7.3f, 15), Forest("bromeliad_patch", 4.9f, 42), Botanical("fern_02_v1", 4.2f, 163)),
++                    new Scene(.281f, "Under the canopy", Forest("areca_cluster", 6.1f, 37), Botanical("rock_moss_set_01_v2", 5.5f, 156), Forest("monstera_bank", 5.6f, 29)),
++                    new Scene(.563f, "Old river stones", Botanical("rock_moss_set_01_v4", 8, 22), Forest("bromeliad_patch", 4.5f, -26), Botanical("fern_02_v3", 4.4f, 61)),
++                    new Scene(.867f, "Fresh shoots", Forest("banana_grove", 6.5f, 53), Forest("monstera_bank", 6, 43), Forest("bromeliad_patch", 4.8f, 110)),
++                };
++            case "desert_mirage":
++                return new[]
++                {
++                    new Scene(.076f, "Painted wash", Rock("weathered_boulder", 9, -17), Natural("rounded_cactus", 4.2f, 110), Rock("weathered_boulder", 4.8f, 133)),
++                    new Scene(.287f, "Cactus nursery", Natural("rounded_cactus", 5.8f, 64), Natural("rounded_cactus", 2.5f, -60), Natural("rounded_cactus", 3.9f, 154)),
++                    new Scene(.574f, "Canyon crossing", Natural("sandstone_arch", 9.5f, 16), Natural("rounded_cactus", 4, 28), Rock("weathered_boulder", 4.3f, 89)),
++                    new Scene(.863f, "Dry riverbed", Natural("dune_ridge", 9.8f, 28), Rock("weathered_boulder", 6, 145), Natural("rounded_cactus", 3.3f, 8)),
++                };
++            case "alpine_summit":
++                return new[]
++                {
++                    new Scene(.07f, "Winter grove", Clean("AlpineSnowSpruceV2", 6.2f, 36), Clean("AlpineSnowSpruceV2", 4.6f, 151), Natural("ice_spire", 3.3f, 23)),
++                    new Scene(.249f, "Glacier fingers", Natural("ice_spire", 6, 44), Natural("ice_spire", 3.1f, 91), Natural("ice_spire", 4.5f, 13)),
++                    new Scene(.547f, "Meltwater boulders", Rock("weathered_boulder", 8, -11), Clean("AlpineSnowSpruceV2", 5.7f, 56), Rock("weathered_boulder", 4.2f, 160)),
++                    new Scene(.845f, "Timberline clearing", Clean("CascadeMossyFallenLog", 8, 4), Clean("AlpineSnowSpruceV2", 5.7f, 21), Clean("AlpineSnowSpruceV2", 4.1f, 147)),
++                };
++            case "forest_wildlife":
++                return new[]
++                {
++                    new Scene(.079f, "Watching from the ferns", World("fox", 3.9f, 62), Clean("CascadeSwordFernClump", 4.4f, 8), World("mushroom_cluster", 2.3f, 43)),
++                    new Scene(.285f, "Mushroom colony", Clean("CascadeMossyFallenLog", 8, 17), Natural("mushroom_cluster", 2.6f, 24), Botanical("fern_02_v1", 5, 104)),
++                    new Scene(.537f, "Woodland family", World("deer", 5.3f, 70), World("deer", 3.6f, 116), Botanical("grass_medium_01_v2", 3.8f, 118)),
++                    new Scene(.857f, "Alpine meadow", Clean("CascadeLupineWildflowerClump", 5.6f, 26), Botanical("rock_moss_set_01_v3", 4.6f, 110), Botanical("flower_gazania_v2", 3.6f, 40)),
++                };
++            case "army_battlefield":
++                return new[]
++                {
++                    new Scene(.077f, "Lookout", World("sandbag_bunker", 8.7f, 7), World("toy_soldier_guard", 5.6f, 28), World("toy_soldier_scout", 5.6f, 334)),
++                    new Scene(.284f, "Supply depot", Scan("Barrel_02", 5.6f, 21), Scan("old_tyre", 4.8f, 46), Scan("portable_generator", 6.8f, -19)),
++                    new Scene(.577f, "Radio relay", World("radar_dish", 6.3f, 14), World("toy_soldier", 5.5f, 67), World("sandbag_bunker", 7.4f, -18)),
++                    new Scene(.848f, "Forest patrol", World("toy_soldier_scout", 5.4f, 18), Botanical("shrub_01_v0", 5.7f, 14), World("toy_soldier_guard", 5.6f, 324)),
++                };
++            case "ocean_float":
++                return new[]
++                {
++                    new Scene(.064f, "Regatta turn", Native("ClassicSloop50", 11.2f, 76), World("buoy", 4, 45), World("buoy", 3.2f, 71)),
++                    new Scene(.271f, "Harbor lights", World("buoy", 5, 51), World("buoy", 3.6f, 29), World("buoy", 4.1f, 70)),
++                    new Scene(.558f, "Racing the tide", Native("ClassicSloop50", 10.5f, 97), Native("ClassicSloop50", 8, 85), World("buoy", 3.4f, -18)),
++                    new Scene(.874f, "Channel markers", World("buoy", 4, 180), World("buoy", 4.4f, 14), Native("ClassicSloop50", 9.2f, 65)),
++                };
++            case "undersea_reef":
++                return new[]
++                {
++                    new Scene(.078f, "Lace coral nursery", Clean("AbyssalLaceSeaFan", 4.2f, 30), Clean("AbyssalTurquoiseFingerCoral", 2.7f, 72), Clean("AbyssalEncrustedReefBoulder", 5.3f, 144)),
++                    new Scene(.271f, "Colonized granite", Clean("AbyssalEncrustedReefBoulder", 6.1f, 88), Clean("AbyssalLaceSeaFan", 3.8f, -24), Clean("AbyssalEncrustedReefBoulder", 3.8f, 140)),
++                    new Scene(.572f, "Turquoise reef", Clean("AbyssalTurquoiseFingerCoral", 4.3f, 63), Clean("AbyssalTurquoiseFingerCoral", 3.3f, 14), Clean("AbyssalLaceSeaFan", 3.9f, 104)),
++                    new Scene(.838f, "Sheltered fan garden", Clean("AbyssalLaceSeaFan", 4.1f, 95), Clean("AbyssalLaceSeaFan", 2.8f, 34), Clean("AbyssalEncrustedReefBoulder", 4.6f, 5)),
++                };
++            case "cloud_kingdom":
++                return new[]
++                {
++                    new Scene(.086f, "Drifting terraces", World("floating_cloud_island", 12, 72, 2), World("floating_cloud_island", 6, 31, 4), World("floating_cloud_island", 8, -31, 6)),
++                    new Scene(.269f, "Dawn regatta", World("balloon_platform", 10, 14, 1), World("balloon_platform", 7, 37, 4), World("balloon_platform", 8, 9, 8)),
++                    new Scene(.518f, "Island station", World("floating_cloud_island", 13, 8, 3), World("balloon_platform", 8, 63, 2), World("floating_cloud_island", 8, 38, 8)),
++                    new Scene(.829f, "Passing in the clouds", World("balloon_platform", 11, 74, 1), World("floating_cloud_island", 9, 28, 7), World("balloon_platform", 7, 14, 6)),
++                };
++            case "waterfall_canyon":
++                return new[]
++                {
++                    new Scene(.078f, "Lupine bank", Clean("CascadeLupineWildflowerClump", 5.5f, 34), Clean("CascadeSwordFernClump", 4.7f, 89), Clean("CascadeLupineWildflowerClump", 4.2f, 147)),
++                    new Scene(.26f, "Fallen cedar", Clean("CascadeMossyFallenLog", 9, 11), Clean("CascadeSwordFernClump", 5, 67), Botanical("rock_moss_set_01_v2", 4.3f, 24)),
++                    new Scene(.547f, "Wet scree", Botanical("rock_moss_set_01_v4", 7, 49), Clean("CascadeLupineWildflowerClump", 4.9f, 13), Botanical("fern_02_v2", 4.4f, 137)),
++                    new Scene(.831f, "Fox crossing", World("fox", 3.9f, 123), Clean("CascadeSwordFernClump", 5.2f, 215), Clean("CascadeMossyFallenLog", 7, 17)),
++                };
++            case "earth_orbit":
++                return new[]
++                {
++                    new Scene(.069f, "Outer relay", World("orbital_ring", 13.5f, 21, 3, 31), World("solar_array", 7, 75, 5, 25), World("solar_array", 7, 79, 8, 25)),
++                    new Scene(.242f, "Flyby", World("asteroid_chunk", 9, 43, 1, 17), World("asteroid_chunk", 4, 105, 4, 22), World("asteroid_chunk", 6, 31, 6, 45)),
++                    new Scene(.562f, "Photovoltaic string", World("solar_array", 8.5f, 28, 4, 23), World("solar_array", 8, 28, 3, 23), World("solar_array", 7.5f, 28, 2, 23)),
++                    new Scene(.841f, "Orbital debris", World("orbital_ring", 11, 85, 2, 54), World("asteroid_chunk", 4.5f, 62, 9, 31), World("asteroid_chunk", 6, 117, 4, 15)),
++                };
++            case "lunar_outpost":
++                return new[]
++                {
++                    new Scene(.063f, "Survey camp", World("lunar_rover", 6.8f, 22), Rock("lunar_wedge", 4, 70), World("radar_dish", 5.2f, 16)),
++                    new Scene(.315f, "Crater rim", Rock("lunar_slab", 9, 27), Rock("lunar_wedge", 5.9f, 82), Rock("lunar_slab", 4, 135)),
++                    new Scene(.537f, "Flight control", World("lunar_lander", 6.3f, 23), World("solar_array", 6, 29), Rock("lunar_wedge", 4.4f, 90)),
++                    new Scene(.862f, "Sampling rig", World("ice_drill", 5.9f, 14), Rock("lunar_slab", 5, 62), World("lunar_rover", 6.8f, 180)),
++                };
++            case "mars_canyon":
++                return new[]
++                {
++                    new Scene(.074f, "Scouting party", World("lunar_rover", 6.8f, 31), Natural("sandstone_mesa", 5, 23), Rock("weathered_boulder", 4.8f, 110)),
++                    new Scene(.247f, "Wind tunnel", Natural("sandstone_arch", 9.7f, 15), Rock("weathered_boulder", 4, 61), Natural("dune_ridge", 6.5f, 98)),
++                    new Scene(.576f, "Desert radio", World("radar_dish", 5.7f, -19), World("solar_array", 7, 5), Natural("sandstone_mesa", 6.8f, 120)),
++                    new Scene(.841f, "Weathered cut", Natural("dune_ridge", 10, 10), Natural("sandstone_mesa", 7.2f, 166), Rock("weathered_boulder", 4, 10)),
++                };
++            case "venus_skies":
++                return new[]
++                {
++                    new Scene(.083f, "Sunlit flotilla", World("balloon_platform", 12, 8, 2), World("balloon_platform", 8, 41, 6), World("balloon_platform", 6, 20, 10)),
++                    new Scene(.284f, "Listening post", World("orbital_ring", 11, 31, 5, 28), World("balloon_platform", 7.5f, 3, 2), World("balloon_platform", 8, 28, 6)),
++                    new Scene(.525f, "Atmospheric survey", World("balloon_platform", 9, 59, 1), World("balloon_platform", 5.8f, 83, 7), World("balloon_platform", 7.5f, 17, 5)),
++                    new Scene(.839f, "Solar observatory", World("balloon_platform", 11, 37, 2), World("solar_array", 6.3f, 72, 8, -31), World("solar_array", 6, 72, 9, -31)),
++                };
++            case "mercury_basin":
++                return new[]
++                {
++                    new Scene(.071f, "Heliostats", World("solar_array", 8, 28), World("solar_array", 7, 28), World("solar_array", 6.5f, 28)),
++                    new Scene(.267f, "Shattered rim", Rock("lunar_wedge", 8, 88), Rock("lunar_slab", 6, 37), Natural("basalt_crag", 4.5f, -21)),
++                    new Scene(.548f, "Heat survey", World("radar_dish", 5.6f, 16), World("solar_array", 6, 30), Rock("lunar_wedge", 5.7f, 23)),
++                    new Scene(.815f, "Impact field", Natural("asteroid_chunk", 7.4f, 71), Rock("lunar_slab", 6, 52), Natural("asteroid_chunk", 3.8f, 10)),
++                };
++            case "europa_ice":
++                return new[]
++                {
++                    new Scene(.063f, "Core sampling", World("ice_drill", 6.1f, 34), Natural("ice_spire", 5, 48), Natural("ice_spire", 3.5f, 100)),
++                    new Scene(.257f, "Frozen crag", Natural("ice_spire", 6.6f, 23), Natural("ice_spire", 4.5f, 76), Natural("ice_spire", 3.2f, 143)),
++                    new Scene(.557f, "Listening to the ice", World("radar_dish", 5.9f, 27), World("lunar_rover", 6.7f, -18), Natural("ice_spire", 4, 43)),
++                    new Scene(.862f, "Crevasse rim", Natural("ice_crater", 9.5f, 23), Natural("ice_spire", 4.3f, 110), Rock("lunar_slab", 5, 38)),
++                };
++            case "titan_lakes":
++                return new[]
++                {
++                    new Scene(.089f, "Shore relay", World("radar_dish", 5.5f, 37), World("solar_array", 6, 32), Rock("lunar_wedge", 4, 10)),
++                    new Scene(.274f, "Windblown deposits", Natural("dune_ridge", 9.7f, 6), Rock("lunar_slab", 6.3f, 79), Rock("lunar_wedge", 5, 29)),
++                    new Scene(.527f, "Drilling team", World("ice_drill", 6.3f, -16), World("lunar_rover", 6.4f, 90), Rock("lunar_slab", 4.6f, 32)),
++                    new Scene(.827f, "Eroded shore", Rock("lunar_slab", 8.9f, 10), Natural("dune_ridge", 7, 21), Rock("lunar_wedge", 5.8f, 34)),
++                };
++            case "neptune_storm":
++                return new[]
++                {
++                    new Scene(.07f, "Cyclone probes", World("balloon_platform", 8.7f, 36, 3), World("balloon_platform", 6.2f, 64, 8), World("balloon_platform", 7, 137, 6)),
++                    new Scene(.26f, "Deep field", World("orbital_ring", 12, 15, 4, 52), World("orbital_ring", 7, 57, 11, 38), World("orbital_ring", 8, 77, 7, 28)),
++                    new Scene(.568f, "Storm watch", World("balloon_platform", 10, 74, 2), World("orbital_ring", 8, 3, 6, -14), World("balloon_platform", 7.5f, 18, 9)),
++                    new Scene(.843f, "Lower atmosphere", World("orbital_ring", 12.5f, 92, 3, 32), World("balloon_platform", 7, 5, 9), World("balloon_platform", 8, 53, 4)),
++                };
++            case "nebula_cruise":
++                return new[]
++                {
++                    new Scene(.066f, "Twin eclipses", World("orbital_ring", 13, 43, 3, 23), World("asteroid_chunk", 5.5f, 70, 6, 27), World("orbital_ring", 8, 73, 11, 38)),
++                    new Scene(.303f, "Meteoroid stream", World("asteroid_chunk", 8.8f, 85, 3, 82), World("asteroid_chunk", 4.6f, 117, 7, 37), World("asteroid_chunk", 6, 35, 5, 18)),
++                    new Scene(.539f, "Prism field", World("comet_core", 10, 43, 1, 17), World("ice_spire", 5, 31, 6, 123), World("asteroid_chunk", 4.4f, 28, 2, 31)),
++                    new Scene(.825f, "Lensing array", World("orbital_ring", 11, 31, 6, 75), World("orbital_ring", 7.7f, 26, 3, 64), World("orbital_ring", 6, 39, 10, 83)),
++                };
++            case "comet_run":
++                return new[]
++                {
++                    new Scene(.075f, "Frozen jets", Natural("ice_spire", 6, 37), Natural("asteroid_chunk", 4.5f, 85), Natural("ice_spire", 4.6f, 134)),
++                    new Scene(.297f, "Excavation", World("ice_drill", 5.9f, 14), Rock("lunar_wedge", 6.1f, 67), Natural("ice_spire", 4.5f, 39)),
++                    new Scene(.572f, "Impact scar", Natural("ice_crater", 9, 7), Natural("asteroid_chunk", 5.3f, 28), Natural("asteroid_chunk", 3.9f, 115)),
++                    new Scene(.82f, "Last transmission", World("radar_dish", 6, 45), Rock("lunar_slab", 4.7f, 90), World("solar_array", 7, 18)),
++                };
++            default: return null;
++        }
++    }
++}
+diff --git a/Assets/Scripts/CourseSideScenery.cs.meta b/Assets/Scripts/CourseSideScenery.cs.meta
+new file mode 100644
+index 0000000..26ec6a1
+--- /dev/null
++++ b/Assets/Scripts/CourseSideScenery.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 9b98e51aefe2ea349938fd5e1d68ab7d
+\ No newline at end of file
+diff --git a/Assets/Scripts/DynamicTrackRaceBootstrap.cs b/Assets/Scripts/DynamicTrackRaceBootstrap.cs
+index c1172d5..474b442 100644
+--- a/Assets/Scripts/DynamicTrackRaceBootstrap.cs
++++ b/Assets/Scripts/DynamicTrackRaceBootstrap.cs
+@@ -100,6 +100,7 @@ public static class DynamicTrackRaceBootstrap
+             return true;
+         }
+         RaceLoadTrace.Mark("bootstrap.ai");
++        CircuitFinish.Install(build);
+         ProductionStuntInstaller.Build(build);
+         RaceLoadTrace.Mark("bootstrap.stunts");
+         Physics.SyncTransforms();
+@@ -121,6 +122,7 @@ public static class DynamicTrackRaceBootstrap
+         }
+         Physics.SyncTransforms();
+         BlinkBeamPickupPlacement.Install(build);
++        CourseSideScenery.Install(build);
+         if (!TrackRuntimeLoader.ConfigureRaceManager(build, raceManager, player, out string error))
+         {
+             Fail("Dynamic race setup failed: " + error);
+diff --git a/Assets/Scripts/Editor/CircuitSurfaceImporter.cs b/Assets/Scripts/Editor/CircuitSurfaceImporter.cs
+new file mode 100644
+index 0000000..eed6f9f
+--- /dev/null
++++ b/Assets/Scripts/Editor/CircuitSurfaceImporter.cs
+@@ -0,0 +1,25 @@
++using System;
++using UnityEditor;
++using UnityEngine;
++
++// Keep the fine aggregate stable at oblique angles. The last mip also supplies
++// a reference luminance for matching exposure between the 30 surface scans.
++public sealed class CircuitSurfaceImporter : AssetPostprocessor
++{
++    void OnPreprocessTexture()
++    {
++        if (!assetPath.StartsWith("Assets/Resources/CircuitFinish/Surfaces/",StringComparison.Ordinal)) return;
++        var t = (TextureImporter)assetImporter;
++        t.textureType = TextureImporterType.Default;
++        t.sRGBTexture = true;
++        t.mipmapEnabled = true;
++        t.mipmapFilter = TextureImporterMipFilter.BoxFilter;
++        t.wrapMode = TextureWrapMode.Repeat;
++        t.filterMode = FilterMode.Trilinear;
++        t.anisoLevel = 8;
++        t.maxTextureSize = 1024;
++        t.alphaSource = TextureImporterAlphaSource.None;
++        t.isReadable = false;
++        t.textureCompression = TextureImporterCompression.CompressedHQ;
++    }
++}
+diff --git a/Assets/Scripts/Editor/CircuitSurfaceImporter.cs.meta b/Assets/Scripts/Editor/CircuitSurfaceImporter.cs.meta
+new file mode 100644
+index 0000000..9807717
+--- /dev/null
++++ b/Assets/Scripts/Editor/CircuitSurfaceImporter.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 5dc0caa3c34a194429b90c4e8ca203aa
+\ No newline at end of file
+diff --git a/Assets/Scripts/Editor/CourseSideSceneryImporter.cs b/Assets/Scripts/Editor/CourseSideSceneryImporter.cs
+new file mode 100644
+index 0000000..83d78d3
+--- /dev/null
++++ b/Assets/Scripts/Editor/CourseSideSceneryImporter.cs
+@@ -0,0 +1,228 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Linq;
++using System.Text.RegularExpressions;
++using UnityEditor;
++using UnityEngine;
++using UnityEngine.Rendering;
++using Object = UnityEngine.Object;
++
++// Only the new model directory owns these defaults. Preserve existing imports elsewhere.
++internal sealed class CourseSideImportDefaults : AssetPostprocessor
++{
++    bool Applies => assetPath.StartsWith(CourseSideSceneryImporter.Art + "/", StringComparison.Ordinal);
++
++    void OnPreprocessModel()
++    {
++        if (!Applies) return;
++        var model = (ModelImporter)assetImporter;
++        model.importAnimation = false;
++        model.importBlendShapes = false;
++        model.importCameras = false;
++        model.importLights = false;
++        model.addCollider = false;
++        model.isReadable = false;
++        model.bakeAxisConversion = true;
++        model.materialImportMode = ModelImporterMaterialImportMode.None;
++        model.importNormals = ModelImporterNormals.Import;
++        model.importTangents = ModelImporterTangents.CalculateMikk;
++    }
++
++    void OnPreprocessTexture()
++    {
++        if (!Applies) return;
++        var importer = (TextureImporter)assetImporter;
++        var key = Path.GetFileNameWithoutExtension(assetPath);
++        bool main = assetPath.Contains("/hero_");
++        importer.textureType = key == "Normal" ? TextureImporterType.NormalMap : TextureImporterType.Default;
++        importer.sRGBTexture = key == "Albedo";
++        importer.alphaSource = key == "MetalSmooth" ? TextureImporterAlphaSource.FromInput : TextureImporterAlphaSource.None;
++        importer.alphaIsTransparency = false;
++        importer.maxTextureSize = main ? (key == "Albedo" ? 2048 : 1024) : (key == "Albedo" ? 1024 : 512);
++        importer.isReadable = false;
++        importer.mipmapEnabled = true;
++        importer.anisoLevel = 4;
++        importer.filterMode = FilterMode.Trilinear;
++        importer.textureCompression = TextureImporterCompression.Compressed;
++    }
++}
++
++public static class CourseSideSceneryImporter
++{
++    internal const string Art = "Assets/Art/CourseSideScenery";
++    const string Prefabs = "Assets/Resources/CourseSideScenery";
++
++#pragma warning disable CS0649 // Populated by JsonUtility
++    [Serializable] sealed class Entry
++    {
++        public string asset, sourceHash, albedo, normal, orm;
++        public bool doubleSided;
++        public int[] triangles;
++    }
++
++#pragma warning restore CS0649
++    // Each line in reviewed.txt names a validated model and pins its source GLB hash.
++    // Incremental runs verify existing prefabs and import only newly reviewed models.
++    public static void ImportReviewed()
++    {
++        string[] args = Environment.GetCommandLineArgs();
++        int index = Array.IndexOf(args, "-courseScenerySource");
++        if (index < 0 || index + 1 >= args.Length) throw new ArgumentException("Supply -courseScenerySource <reviewed export directory>");
++        ImportFrom(args[index + 1]);
++    }
++
++    public static void ImportFrom(string source)
++    {
++        if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Cannot import during play.");
++        string[] lines = File.ReadAllLines(Path.Combine(source, "reviewed.txt"));
++        var entries = new List<Entry>();
++        var names = new HashSet<string>();
++        foreach (var line in lines)
++        {
++            if (string.IsNullOrWhiteSpace(line)) continue;
++            var fields = line.Split(' ');
++            if (fields.Length != 2 || !Regex.IsMatch(fields[0], "^(hero|support|vista)_[a-z_]+$") ||
++                !Regex.IsMatch(fields[1], "^[a-f0-9]{64}$") || !names.Add(fields[0]))
++                throw new InvalidDataException("Invalid or duplicate item in scenery list.");
++            string dir = Path.Combine(source, fields[0]);
++            var entry = JsonUtility.FromJson<Entry>(File.ReadAllText(Path.Combine(dir, "model.json")));
++            if (entry.asset != fields[0] || entry.sourceHash != fields[1] || entry.triangles.Length != 3 ||
++                !Regex.IsMatch(entry.albedo, @"^Albedo\.(jpg|png)$") ||
++                !Regex.IsMatch(entry.normal, @"^Normal\.(jpg|png)$") ||
++                !Regex.IsMatch(entry.orm, @"^MetalRough\.(jpg|png)$"))
++                throw new InvalidDataException("Source metadata mismatch for " + fields[0]);
++            entries.Add(entry);
++        }
++        if (entries.Count == 0) throw new InvalidDataException("No reviewed scenery exports.");
++        Directory.CreateDirectory(Art);
++        Directory.CreateDirectory(Prefabs);
++        int created = 0;
++        foreach (var entry in entries)
++        {
++            string target = Art + "/" + entry.asset;
++            if (File.Exists(Prefabs + "/" + entry.asset + ".prefab")) continue;
++            Directory.CreateDirectory(target);
++            string dir = Path.Combine(source, entry.asset);
++            foreach (var file in new[] { "Level0.fbx", "Level1.fbx", "Level2.fbx", entry.albedo, entry.normal })
++                CopyNew(Path.Combine(dir, file), target + "/" + file);
++            string mask = target + "/MetalSmooth.png";
++            if (!File.Exists(mask)) PackMetalSmooth(Path.Combine(dir, entry.orm), mask);
++        }
++        AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
++        foreach (var entry in entries)
++        {
++            string path = Prefabs + "/" + entry.asset + ".prefab";
++            if (!File.Exists(path))
++            {
++                CreatePrefab(entry, path);
++                created++;
++            }
++            Verify(entry, path);
++        }
++        Debug.Log("[Course scenery] verified prefabs=" + entries.Count + " new=" + created);
++    }
++
++    static void CopyNew(string source, string target)
++    {
++        if (!File.Exists(target)) File.Copy(source, target);
++        else if (!File.ReadAllBytes(source).SequenceEqual(File.ReadAllBytes(target)))
++            throw new InvalidDataException("A different source already exists at " + target);
++    }
++
++    static void PackMetalSmooth(string source, string target)
++    {
++        var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
++        try
++        {
++            if (!ImageConversion.LoadImage(texture, File.ReadAllBytes(source)) || texture.width < 128 || texture.height < 128)
++                throw new InvalidDataException("Unreadable PBR mask in " + source);
++            var texels = texture.GetPixels32();
++            // GLTF metallic B / roughness G to URP metallic R / smoothness A.
++            for (int i = 0; i < texels.Length; i++)
++                texels[i] = new Color32(texels[i].b, 0, 0, (byte)(255 - texels[i].g));
++            texture.Reinitialize(texture.width, texture.height, TextureFormat.RGBA32, false);
++            texture.SetPixels32(texels);
++            texture.Apply(false);
++            File.WriteAllBytes(target, ImageConversion.EncodeToPNG(texture));
++        }
++        finally { Object.DestroyImmediate(texture); }
++    }
++
++    static T Required<T>(string path) where T : Object
++    {
++        var value = AssetDatabase.LoadAssetAtPath<T>(path);
++        if (!value) throw new InvalidDataException("Missing scenery asset " + path);
++        return value;
++    }
++
++    static void CreatePrefab(Entry entry, string path)
++    {
++        string directory = Art + "/" + entry.asset + "/";
++        string materialPath = directory + entry.asset + ".mat";
++        var material = AssetDatabase.LoadAssetAtPath<Material>(materialPath);
++        if (!material)
++        {
++            var shader = Shader.Find("Universal Render Pipeline/Lit");
++            if (!shader) throw new InvalidOperationException("Missing URP Lit shader.");
++            material = new Material(shader) { name = entry.asset };
++            material.SetTexture("_BaseMap", Required<Texture2D>(directory + entry.albedo));
++            material.SetTexture("_BumpMap", Required<Texture2D>(directory + entry.normal));
++            material.SetTexture("_MetallicGlossMap", Required<Texture2D>(directory + "MetalSmooth.png"));
++            material.SetFloat("_Metallic", 1);
++            material.SetFloat("_Smoothness", 1);
++            material.SetFloat("_BumpScale", 1);
++            material.SetFloat("_Cull", (float)(entry.doubleSided ? CullMode.Off : CullMode.Back));
++            material.EnableKeyword("_NORMALMAP");
++            material.EnableKeyword("_METALLICSPECGLOSSMAP");
++            AssetDatabase.CreateAsset(material, materialPath);
++        }
++
++        var obj = new GameObject(entry.asset);
++        try
++        {
++            var group = obj.AddComponent<LODGroup>();
++            var levels = new LOD[3];
++            var thresholds = new[] { .118f, .049f, .009f };
++            for (int i = 0; i < levels.Length; i++)
++            {
++                var model = Required<GameObject>(directory + "Level" + i + ".fbx");
++                var level = Object.Instantiate(model, obj.transform, false);
++                level.name = "LOD" + i;
++                var renderers = level.GetComponentsInChildren<MeshRenderer>();
++                foreach (var renderer in renderers)
++                {
++                    renderer.sharedMaterial = material;
++                    renderer.shadowCastingMode = i == 2 ? ShadowCastingMode.Off : ShadowCastingMode.On;
++                }
++                levels[i] = new LOD(thresholds[i], renderers);
++            }
++            group.SetLODs(levels);
++            group.RecalculateBounds();
++            if (!PrefabUtility.SaveAsPrefabAsset(obj, path)) throw new InvalidDataException("Could not write " + path);
++        }
++        finally { Object.DestroyImmediate(obj); }
++    }
++
++    static void Verify(Entry entry, string path)
++    {
++        var prefab = Required<GameObject>(path);
++        var group = prefab.GetComponent<LODGroup>();
++        if (!group || group.lodCount != 3 || prefab.GetComponentInChildren<Collider>(true)
++            || prefab.GetComponentInChildren<Rigidbody>(true) || prefab.GetComponentInChildren<Behaviour>(true))
++            throw new InvalidDataException("Invalid render-only prefab " + path);
++        var levels = group.GetLODs();
++        for (int i = 0; i < levels.Length; i++)
++        {
++            if (levels[i].renderers.Length != 1) throw new InvalidDataException("Unexpected mesh count " + path);
++            var renderer = levels[i].renderers[0];
++            var mesh = renderer.GetComponent<MeshFilter>().sharedMesh;
++            var material = renderer.sharedMaterial;
++            if (!mesh || mesh.subMeshCount != 1 || mesh.GetIndexCount(0) / 3 != entry.triangles[i] ||
++                mesh.isReadable || !material || !material.GetTexture("_BaseMap") || !material.GetTexture("_BumpMap")
++                || !material.GetTexture("_MetallicGlossMap") || !material.shader || material.shader.name != "Universal Render Pipeline/Lit")
++                throw new InvalidDataException("Model, LOD or material verification failed " + path + " LOD" + i);
++        }
++        Debug.Log("[Course scenery import] " + entry.asset + " LODs=" + string.Join("/", entry.triangles));
++    }
++}
+diff --git a/Assets/Scripts/Editor/CourseSideSceneryImporter.cs.meta b/Assets/Scripts/Editor/CourseSideSceneryImporter.cs.meta
+new file mode 100644
+index 0000000..c36dfcf
+--- /dev/null
++++ b/Assets/Scripts/Editor/CourseSideSceneryImporter.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 438fd4951c7905d4796aac88146998fe
+\ No newline at end of file
+diff --git a/Assets/Scripts/Editor/WorkshopCarImporter.cs b/Assets/Scripts/Editor/WorkshopCarImporter.cs
+new file mode 100644
+index 0000000..ec4d108
+--- /dev/null
++++ b/Assets/Scripts/Editor/WorkshopCarImporter.cs
+@@ -0,0 +1,196 @@
++using System;
++using System.Linq;
++using UnityEditor;
++using UnityEngine;
++using Object = UnityEngine.Object;
++
++// Bake only the four new FBX parts into car-local coordinates during their own
++// import. The prefabs can then reference the FBX subassets directly. This keeps
++// the steering pivots unrotated and avoids duplicating meshes as .asset files.
++public sealed class WorkshopCarImporter : AssetPostprocessor
++{
++    const string Art = "Assets/Art/WorkshopCars/";
++    const string Models = Art + "Models/";
++    const string Original = "Assets/Resources/Models/CleanCars/";
++    const string Output = "Assets/Resources/Models/WorkshopCars";
++
++    void OnPreprocessModel()
++    {
++        if (!assetPath.StartsWith(Models, StringComparison.Ordinal)) return;
++        var model = (ModelImporter)assetImporter;
++        model.materialImportMode = ModelImporterMaterialImportMode.None;
++        model.importAnimation = false;
++        model.importCameras = false;
++        model.importLights = false;
++        model.isReadable = false;
++        model.addCollider = false;
++    }
++
++    void OnPostprocessModel(GameObject root)
++    {
++        if (!assetPath.StartsWith(Models, StringComparison.Ordinal)) return;
++        foreach (var part in root.GetComponentsInChildren<MeshFilter>())
++        {
++            var mesh = part.sharedMesh;
++            var matrix = root.transform.worldToLocalMatrix * part.transform.localToWorldMatrix;
++            var normalMatrix = matrix.inverse.transpose;
++            mesh.vertices = mesh.vertices.Select(p => matrix.MultiplyPoint3x4(p)).ToArray();
++            mesh.normals = mesh.normals.Select(n => normalMatrix.MultiplyVector(n).normalized).ToArray();
++            if (matrix.determinant < 0)
++            {
++                var indices = mesh.triangles;
++                for (int i = 0; i < indices.Length; i += 3)
++                    (indices[i + 1], indices[i + 2]) = (indices[i + 2], indices[i + 1]);
++                mesh.triangles = indices;
++            }
++            mesh.RecalculateBounds();
++            mesh.RecalculateTangents();
++            part.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
++            part.transform.localScale = Vector3.one;
++        }
++    }
++
++    public static void Import()
++    {
++        if (!AssetDatabase.IsValidFolder(Output))
++            AssetDatabase.CreateFolder("Assets/Resources/Models", "WorkshopCars");
++
++        var finish = CreateFinish();
++        var roster = CarProgressionCatalog.GetCars();
++        foreach (var car in roster) MakePrefab(car.CarType.ToString(), finish);
++        Debug.Log($"[WorkshopCars] Imported and verified {roster.Length} workshop cars.");
++    }
++
++    static Texture2D Map(string name, bool srgb, bool normal = false)
++    {
++        var path = Art + name + ".png";
++        var texture = (TextureImporter)AssetImporter.GetAtPath(path);
++        if (texture == null) throw new InvalidOperationException("Missing " + path);
++        texture.textureType = normal ? TextureImporterType.NormalMap : TextureImporterType.Default;
++        texture.sRGBTexture = srgb;
++        texture.alphaSource = name == "Reflectance" ? TextureImporterAlphaSource.FromInput : TextureImporterAlphaSource.None;
++        texture.alphaIsTransparency = false;
++        texture.isReadable = false;
++        texture.mipmapEnabled = true;
++        texture.filterMode = FilterMode.Trilinear;
++        texture.anisoLevel = 8;
++        texture.wrapMode = TextureWrapMode.Clamp;
++        texture.textureCompression = TextureImporterCompression.CompressedHQ;
++        texture.maxTextureSize = 2048;
++        texture.SaveAndReimport();
++        var map = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
++        if (map == null || map.width != 2048 || map.height != 2048 || map.mipmapCount <= 1)
++            throw new InvalidOperationException("Invalid atlas " + path);
++        return map;
++    }
++
++    static Material CreateFinish()
++    {
++        const string path = Art + "WorkshopFinish.mat";
++        var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
++        if (mat == null)
++        {
++            mat = new Material(Shader.Find("Universal Render Pipeline/Lit"));
++            AssetDatabase.CreateAsset(mat, path);
++        }
++        mat.SetTexture("_BaseMap", Map("Livery", true));
++        mat.SetColor("_BaseColor", Color.white);
++        mat.SetTexture("_MetallicGlossMap", Map("Reflectance", false));
++        mat.SetFloat("_Metallic", 1f);
++        mat.SetFloat("_Smoothness", .94f);
++        mat.EnableKeyword("_METALLICSPECGLOSSMAP");
++        mat.SetTexture("_BumpMap", Map("Relief", false, true));
++        mat.SetFloat("_BumpScale", .65f);
++        mat.EnableKeyword("_NORMALMAP");
++        mat.SetTexture("_EmissionMap", Map("Lenses", true));
++        mat.SetColor("_EmissionColor", Color.white * .7f);
++        mat.EnableKeyword("_EMISSION");
++        mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
++        EditorUtility.SetDirty(mat);
++        AssetDatabase.SaveAssetIfDirty(mat);
++        return mat;
++    }
++
++    static Bounds Footprint(GameObject root)
++    {
++        var all = root.GetComponentsInChildren<Renderer>();
++        var bounds = all[0].bounds;
++        foreach (var renderer in all) bounds.Encapsulate(renderer.bounds);
++        return bounds;
++    }
++
++    static void MakePrefab(string car, Material finish)
++    {
++        var fbx = Models + car + ".fbx";
++        AssetDatabase.ImportAsset(fbx, ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
++        var model = AssetDatabase.LoadAssetAtPath<GameObject>(fbx);
++        var source = AssetDatabase.LoadAssetAtPath<GameObject>(Original + car + ".prefab");
++        if (source == null || model == null) throw new InvalidOperationException("Missing car assets for " + car);
++        var parts = model.GetComponentsInChildren<MeshFilter>().ToDictionary(part => part.name, part => part.sharedMesh);
++        if (parts.Count != 4 || parts.Values.Any(m => m == null || m.subMeshCount != 1 || m.vertexCount == 0))
++            throw new InvalidOperationException("Invalid workshop geometry for " + car);
++
++        var copy = Object.Instantiate(source);
++        try
++        {
++            copy.name = car;
++            Bounds before = Footprint(copy);
++            var group = copy.GetComponent<LODGroup>();
++            var levels = group.GetLODs();
++            if (levels.Length != 3 || copy.GetComponentInChildren<Collider>() != null)
++                throw new InvalidOperationException("Unexpected source car hierarchy for " + car);
++
++            // Preserve the original body, paint, wheel pivots, far LOD and all
++            // transition thresholds. Each new wheel uses a single material.
++            int wheelCount = car == "LunarRover" ? 6 : 4;
++            for (int i = 0; i < 2; i++)
++            {
++                var folder = copy.transform.Find("LOD" + i);
++                var rim = parts[car + "_Rim" + i];
++                var wheels = folder.GetComponentsInChildren<MeshFilter>()
++                    .Where(m => m.name.StartsWith("Wheel_", StringComparison.Ordinal)).ToArray();
++                if (wheels.Length != wheelCount)
++                    throw new InvalidOperationException("Unexpected wheel count for " + car);
++
++                foreach (var wheel in wheels)
++                {
++                    var original = wheel.sharedMesh.bounds;
++                    if ((original.extents - rim.bounds.extents).magnitude > .004f || rim.bounds.center.magnitude > .001f)
++                        throw new InvalidOperationException($"Unexpected wheel dimensions for {car} {wheel.name}. Expected {original}, got {rim.bounds}.");
++                    wheel.sharedMesh = rim;
++                    wheel.GetComponent<MeshRenderer>().sharedMaterials = new[] { finish };
++                }
++
++                var trim = new GameObject("WorkshopTrim_L" + i);
++                trim.transform.SetParent(folder, false);
++                trim.AddComponent<MeshFilter>().sharedMesh = parts[car + "_Trim" + i];
++                var renderer = trim.AddComponent<MeshRenderer>();
++                renderer.sharedMaterial = finish;
++                levels[i].renderers = levels[i].renderers.Append(renderer).ToArray();
++            }
++            group.SetLODs(levels);
++            group.RecalculateBounds();
++            var after = Footprint(copy);
++            if ((before.min - after.min).magnitude > .004f || (before.max - after.max).magnitude > .004f)
++                throw new InvalidOperationException($"Workshop parts exceed {car} bounds. Expected {before}, got {after}.");
++
++            string path = Output + "/" + car + ".prefab";
++            var prefab = PrefabUtility.SaveAsPrefabAsset(copy, path, out bool success);
++            if (!success || prefab == null) throw new InvalidOperationException("Cannot save " + path);
++            var saved = prefab.GetComponent<LODGroup>().GetLODs();
++            for (int i = 0; i < saved.Length; i++)
++            {
++                int expected = wheelCount + (i == 2 ? 1 : 2);
++                if (saved[i].renderers.Length != expected || saved[i].renderers.Any(renderer =>
++                    renderer == null || renderer.GetComponent<MeshFilter>().sharedMesh == null ||
++                    renderer.sharedMaterials.Any(material => material == null)))
++                    throw new InvalidOperationException($"Unexpected renderer data in {car} LOD{i}.");
++            }
++            Debug.Log($"[WorkshopCars] {car}: {wheelCount} wheels, 3 LODs, source and final sizes {before.size:F4} / {after.size:F4}");
++        }
++        finally
++        {
++            Object.DestroyImmediate(copy);
++        }
++    }
++}
+diff --git a/Assets/Scripts/Editor/WorkshopCarImporter.cs.meta b/Assets/Scripts/Editor/WorkshopCarImporter.cs.meta
+new file mode 100644
+index 0000000..647a005
+--- /dev/null
++++ b/Assets/Scripts/Editor/WorkshopCarImporter.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: 66986379dff933542ada424cebe18eb9
+\ No newline at end of file
+diff --git a/Assets/Scripts/GameIntroVerification.cs b/Assets/Scripts/GameIntroVerification.cs
+index 602b044..005c7bf 100644
+--- a/Assets/Scripts/GameIntroVerification.cs
++++ b/Assets/Scripts/GameIntroVerification.cs
+@@ -312,11 +312,31 @@ public sealed class GameIntroVerification : MonoBehaviour
+         var startButton = (Button)startField.GetValue(menu);
+         ExecuteEvents.Execute(startButton.gameObject, new BaseEventData(EventSystem.current), ExecuteEvents.submitHandler);
+         yield return Until(() => CampaignRaceIntro.Active != null, 25, "Menu starts actual campaign tour");
++        var tour = CampaignRaceIntro.Active;
++        // The first rendered frame may take longer than the input grace period.
++        // Observe that frame and use the campaign clock before issuing a single press.
++        float startedAt = Time.realtimeSinceStartup;
++        void ObserveTour(string phase)
++        {
++            Debug.Log($"[Intro input] {phase}, frame={Time.frameCount}, wall={Time.realtimeSinceStartup-startedAt:F3}, " +
++                      $"tour={(tour ? tour.Elapsed : -1f):F3}, pad={pad.added}/{pad.enabled}, pressed={pad.buttonSouth.isPressed}, " +
++                      $"transition={tour && tour.IsTransitioning}, paused={RaceManager.Instance && RaceManager.Instance.IsPaused}");
++        }
+         yield return new WaitForSecondsRealtime(.7f);
+-        CheckIt("Tour has cheering spectators", CampaignRaceIntro.Active.SpectatorCount >= 24);
++        ObserveTour("initial sample");
++        CheckIt("Tour has cheering spectators", tour != null && tour.SpectatorCount >= 24);
++        InputSystem.QueueStateEvent(pad, new GamepadState());
++        yield return null;
++        yield return Until(() => tour && CampaignRaceIntro.Active == tour && tour.Elapsed >= .6f &&
++            !tour.IsTransitioning && RaceManager.Instance && !RaceManager.Instance.IsPaused &&
++            pad.added && pad.enabled && !pad.buttonSouth.isPressed, 12, "Campaign tour is accepting a fresh button press");
++        ObserveTour("issuing A");
+         InputSystem.QueueStateEvent(pad, new GamepadState().WithButton(GamepadButton.South));
+-        yield return Until(() => CampaignRaceIntro.Active == null, 4, "Campaign A skip hands off");
++        yield return null;
++        ObserveTour("next frame");
++        yield return Until(() => tour && tour.IsTransitioning && !tour.Finished, 2, "Campaign A starts the camera handoff");
+         InputSystem.QueueStateEvent(pad, new GamepadState());
++        yield return Until(() => CampaignRaceIntro.Active == null, 4, "Campaign A skip hands off");
+         yield return Until(() => RaceManager.Instance != null && RaceManager.Instance.IsRaceRunning, 7, "Campaign countdown reaches playable race");
+         CheckIt("Gameplay camera follows again", Camera.main != null && Camera.main.GetComponent<CameraFollow>()?.enabled == true);
+         CheckIt("Race HUD is restored", FindObjectsByType<Canvas>().Any(c => c.isActiveAndEnabled));
+diff --git a/Assets/Scripts/Stunts/ProductionStuntInstaller.cs b/Assets/Scripts/Stunts/ProductionStuntInstaller.cs
+index a0566e9..3fcef08 100644
+--- a/Assets/Scripts/Stunts/ProductionStuntInstaller.cs
++++ b/Assets/Scripts/Stunts/ProductionStuntInstaller.cs
+@@ -19,7 +19,8 @@ public sealed class ProductionStuntInstaller : MonoBehaviour
+             var g=new GameObject(record.id);g.transform.SetParent(root.transform,false);g.transform.SetPositionAndRotation(pose.position+Vector3.up*(record.kind=="corkscrew"?.06f:.035f),Quaternion.LookRotation(pose.forward,Vector3.up));
+             var section=g.AddComponent<StuntSection>();section.productionPath=true;section.shape=record.kind=="loop"?StuntSection.Kind.Loop:StuntSection.Kind.Corkscrew;
+             section.StableId=record.id;section.RouteStart=record.startDistance;section.RouteSpan=record.roadSpan;section.RoadWidth=build.File.road.roadWidth;section.width=record.width;
+-            section.BuildVisuals();owner.Sections.Add(section);
++            section.BuildVisuals(build.RoadSurface.GetComponent<CircuitFinish>());
++            owner.Sections.Add(section);
+         }
+         foreach(var player in Object.FindObjectsByType<PlayerCarController>())owner.Register(player.gameObject);
+         foreach(var ai in Object.FindObjectsByType<AICarController>())owner.Register(ai.gameObject);
+diff --git a/Assets/Scripts/Stunts/StuntSection.cs b/Assets/Scripts/Stunts/StuntSection.cs
+index f6962d5..62e7bf0 100644
+--- a/Assets/Scripts/Stunts/StuntSection.cs
++++ b/Assets/Scripts/Stunts/StuntSection.cs
+@@ -106,33 +106,53 @@ public sealed class StuntSection : MonoBehaviour
+     }
+     public Vector3 RecoveryPosition(float lane,float clearance)=>At(-22).position+At(0).right*lane+Vector3.up*clearance;
+     readonly List<UnityEngine.Object> owned=new List<UnityEngine.Object>();
+-    public void BuildVisuals()
++    public void BuildVisuals(CircuitFinish finish = null)
+     {
+         Rebuild();
+-        var surface=Material("Stunt asphalt",new Color(.085f,.105f,.15f));
+-        surface.EnableKeyword("_EMISSION");surface.SetColor("_EmissionColor",new Color(.035f,.045f,.065f));
+-        var edge=Material("Neon edges",new Color(.05f,.75f,1f));owned.Add(surface);owned.Add(edge);
+-        BuildRibbon("Curved road",-1,1,surface,0,true);
+-        BuildRibbon("Neon left edge",-1,-.97f,edge,.03f,false);
+-        BuildRibbon("Neon right edge",.97f,1,edge,.03f,false);
++        if (finish && finish.Pavement)
++        {
++            // Borrow the track's live material. Only the course owns its lifetime.
++            BuildRibbon("Curved road",-1,1,finish.Pavement,0,true,true);
++            finish.StuntEdges(this);
++        }
++        else
++        {
++            var surface=Material("Stunt asphalt",new Color(.085f,.105f,.15f));
++            surface.EnableKeyword("_EMISSION");surface.SetColor("_EmissionColor",new Color(.035f,.045f,.065f));
++            var edge=Material("Neon edges",new Color(.05f,.75f,1f));owned.Add(surface);owned.Add(edge);
++            BuildRibbon("Curved road",-1,1,surface,0,true);
++            BuildRibbon("Neon left edge",-1,-.97f,edge,.03f,false);
++            BuildRibbon("Neon right edge",.97f,1,edge,.03f,false);
++        }
+         var go=new GameObject("Track-mounted boost arrows");go.transform.SetParent(transform,false);
+         pad=go.AddComponent<NeonStuntPad>();pad.Build(this);
+     }
+-    void BuildRibbon(string name,float left,float right,Material material,float lift,bool collider)
++    void BuildRibbon(string name,float left,float right,Material material,float lift,bool collider,bool metric=false)
+     {
+         const int count=480;
+         var vertices=new Vector3[(count+1)*2];var normals=new Vector3[vertices.Length];var uv=new Vector2[vertices.Length];
+         var triangles=new int[count*12];
++        var localWidth=metric ? new Vector2[vertices.Length] : null;
++        // Meet the exit at the same grain phase, with less than half a tile of
++        // correction distributed over the entire length of the rolled surface.
++        float repeatSpan=RouteSpan + 6f*Mathf.Round((Length-RouteSpan)/6f);
+         for(int i=0;i<=count;i++){
+             float distance=Length*i/count;var p=At(distance);float half=WidthAt(distance)*.5f;
+             vertices[i*2]=transform.InverseTransformPoint(p.position+p.right*left*half+p.up*lift);
+             vertices[i*2+1]=transform.InverseTransformPoint(p.position+p.right*right*half+p.up*lift);
+             normals[i*2]=normals[i*2+1]=transform.InverseTransformDirection(p.up);
+-            uv[i*2]=new Vector2(0,distance/4);uv[i*2+1]=new Vector2(1,distance/4);
++            if (metric)
++            {
++                float v=(RouteStart+repeatSpan*i/count)/6f;
++                uv[i*2]=new Vector2(0,v);
++                uv[i*2+1]=new Vector2(half*2/6f,v);
++                localWidth[i*2]=localWidth[i*2+1]=new Vector2(half*2,-2);
++            }
++            else { uv[i*2]=new Vector2(0,distance/4);uv[i*2+1]=new Vector2(1,distance/4); }
+             if(i==count)continue;int j=i*2,k=i*12;
+             int[] face={j,j+2,j+1,j+1,j+2,j+3,j+1,j+2,j,j+3,j+2,j+1};for(int n=0;n<12;n++)triangles[k+n]=face[n];
+         }
+-        var mesh=new Mesh{name=name};mesh.vertices=vertices;mesh.normals=normals;mesh.uv=uv;mesh.triangles=triangles;mesh.RecalculateBounds();owned.Add(mesh);
++        var mesh=new Mesh{name=name};mesh.vertices=vertices;mesh.normals=normals;mesh.uv=uv;if(metric)mesh.uv2=localWidth;mesh.triangles=triangles;mesh.RecalculateBounds();owned.Add(mesh);
+         var g=new GameObject(name,typeof(MeshFilter),typeof(MeshRenderer));g.transform.SetParent(transform,false);g.GetComponent<MeshFilter>().sharedMesh=mesh;g.GetComponent<MeshRenderer>().sharedMaterial=material;
+         if(collider){g.AddComponent<MeshCollider>().sharedMesh=mesh;int layer=LayerMask.NameToLayer("Road");if(layer>=0)g.layer=layer;g.AddComponent<TurboToyRacers.TrackCore.TrackDriveableSurfaceMarker>().surfaceKind="stunt-road";}
+     }
