@@ -54,6 +54,50 @@ diff --git a/Assets/Scripts/CampaignRaceIntro.cs b/Assets/Scripts/CampaignRaceIn
          }
          return true;
      }
+diff --git a/Assets/Scripts/CarRecovery.cs b/Assets/Scripts/CarRecovery.cs
+--- a/Assets/Scripts/CarRecovery.cs
++++ b/Assets/Scripts/CarRecovery.cs
+@@ -253,6 +253,40 @@
+             || playerCar.RecoveryIsAirborne;
+     }
+ 
++    // A missed short jump used to set the player back on the launch trigger,
++    // sometimes inside its cooldown and facing a rail. Re-enter on a checked
++    // stretch behind the ramp, without changing scoring or ramp cooldowns.
++    internal bool TryReturnBeforeOrdinaryJump(Vector3 lastContact)
++    {
++        var race = RaceManager.Instance;
++        if (!playerCar || !isActiveAndEnabled || !race || !CanRecoverNow()) return false;
++        if (!respawnResolver) respawnResolver = TrackRespawnResolver.Active;
++        if (!respawnResolver || !respawnResolver.TryGetOrdinaryJumpLip(lastContact, out var lip) ||
++            !race.TryJumpRunUp(lip, out float start)) return false;
++
++        for (float back = 36f; back <= 56f; back += 4f)
++        {
++            float station = start - back;
++            if (station <= 0 || !race.TrySampleRecoveryRoute(station, out var road, out _)) continue;
++            if (!respawnResolver.TryGetValidatedLocalCorrection(gameObject, road, 3.75f, out var point,
++                    out var heading, out var progress, out _, avoidStunts: true)) continue;
++            road = point - Vector3.up * respawnResolver.Settings.respawnHeightOffset;
++            // Demand support under every wheel. Reject occupied poses, scoring
++            // triggers, hazards and projected routes that advance the racer.
++            if (!race.IsFairRecoveryDestination(gameObject, station, road) ||
++                !TryGetClearRecoveryPose(road, heading, true, out var position, forBlink: true)) continue;
++            playerCar.ApplyLocalRecoveryCorrection(position, heading);
++            race.NotifyRacerRecovered(gameObject);
++            respawnResolver.NotifyRecovered(gameObject, position, heading, progress);
++            ResetDetectionTimers();
++            Debug.Log($"[Turbo Toy Racers] Recovery: Racer={name}, Trigger=missed short jump, " +
++                $"Anchor=clear run-up, FinalPosition={position}, RaceProgress={progress:0.0}m. " +
++                "Lap and checkpoint progress were preserved.");
++            return true;
++        }
++        return false;
++    }
++
+     internal bool TryRecoverBlockedPlayer(string reason = "player stuck for more than eight seconds")
+     {
+         RaceManager race = RaceManager.Instance;
 diff --git a/Assets/Scripts/CircuitHazardSpawner.cs b/Assets/Scripts/CircuitHazardSpawner.cs
 --- a/Assets/Scripts/CircuitHazardSpawner.cs
 +++ b/Assets/Scripts/CircuitHazardSpawner.cs
@@ -441,6 +485,22 @@ new file mode 100644
 @@ -0,0 +1,2 @@
 +fileFormatVersion: 2
 +guid: b85a12b8d3af575ebf8647a8cf627038
+diff --git a/Assets/Scripts/PlayerCarController.cs b/Assets/Scripts/PlayerCarController.cs
+--- a/Assets/Scripts/PlayerCarController.cs
++++ b/Assets/Scripts/PlayerCarController.cs
+@@ -1537,6 +1537,12 @@
+ 
+     private void ResetToGroundedRoad(ref Vector3 nextPosition)
+     {
++        if (!carRecovery) carRecovery = GetComponent<CarRecovery>();
++        if (carRecovery && carRecovery.TryReturnBeforeOrdinaryJump(lastRoadPosition))
++        {
++            nextPosition = carBody.position;
++            return;
++        }
+         nextPosition = lastRoadPosition;
+         nextPosition.y = GroundedHeightAt(nextPosition);
+         lastRoadPosition = nextPosition;
 diff --git a/Assets/Scripts/PolishedRaceLighting.cs b/Assets/Scripts/PolishedRaceLighting.cs
 --- a/Assets/Scripts/PolishedRaceLighting.cs
 +++ b/Assets/Scripts/PolishedRaceLighting.cs
@@ -857,6 +917,24 @@ diff --git a/Assets/Scripts/RaceLoadingScreen.cs b/Assets/Scripts/RaceLoadingScr
          loading = false;
  #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
          if (native) { TTRHideTire(); native = false; }
+diff --git a/Assets/Scripts/RaceManager.cs b/Assets/Scripts/RaceManager.cs
+--- a/Assets/Scripts/RaceManager.cs
++++ b/Assets/Scripts/RaceManager.cs
+@@ -1067,6 +1067,14 @@
+         return true;
+     }
+ 
++    internal bool TryJumpRunUp(Vector3 lip, out float station)
++    {
++        station = 0f;
++        if (!progressRouteReady) return false;
++        station = NormalizeRaceRouteDistance(ProjectWorldPositionToRouteDistance(lip) - finishRouteDistance);
++        return true;
++    }
++
+     internal bool TrySampleRecoveryRoute(float station, out Vector3 position, out Quaternion rotation)
+     {
+         position = default;
 diff --git a/Assets/Scripts/Scenery/AtticLots.cs b/Assets/Scripts/Scenery/AtticLots.cs
 new file mode 100644
 --- /dev/null
@@ -5833,6 +5911,32 @@ diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/RouteStoryDressing50.cs b/A
     }
    }return true;
   }
+diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs
+--- a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs
++++ b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRespawnResolver.cs
+@@ -687,6 +687,22 @@
+             return TryProject(position, out projection);
+         }
+ 
++        // Only the lip of a regular built-in gap qualifies. Long jumps and
++        // stunts own their own landing and recovery rules.
++        public bool TryGetOrdinaryJumpLip(Vector3 lastContact, out Vector3 lip)
++        {
++            lip = default;
++            if (samples.Count == 0 || !TryProject(lastContact, out var p)) return false;
++            foreach (var gap in ProductionJumpBuilder.Gaps(file))
++            {
++                if (gap == null || gap.IsBigGap || p.RoadDistance < gap.startDistance - 15f ||
++                    p.RoadDistance > gap.startDistance + 1f) continue;
++                lip = ProductionJumpBuilder.At(samples, gap.startDistance).Position;
++                return true;
++            }
++            return false;
++        }
++
+         public bool TryGetValidatedLocalCorrection(
+             GameObject racer,
+             Vector3 currentPosition,
 diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs
 --- a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs
 +++ b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs
