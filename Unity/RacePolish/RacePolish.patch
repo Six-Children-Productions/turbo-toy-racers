@@ -1,0 +1,858 @@
+diff --git a/Assets/Scripts/CampaignRaceIntro.cs b/Assets/Scripts/CampaignRaceIntro.cs
+--- a/Assets/Scripts/CampaignRaceIntro.cs
++++ b/Assets/Scripts/CampaignRaceIntro.cs
+@@ -116,6 +116,7 @@
+             RecordCameraRoute();
+             return;
+         }
++        var venueRoad = new RaceDayVenueRoad(samples);
+         var ground = RaceDayPitSurface.Find(track.Root.transform);
+         RaceLoadTrace.Mark("campaign.support-surface-index");
+         var standPrefab=(Resources.Load<GameObject>("CampaignMeshy/Prefabs/Grandstand") ?? Resources.Load<GameObject>("CampaignIntro/Prefabs/Grandstand"));
+@@ -145,7 +146,7 @@
+                         VenueClearance.standCandidates++;
+                         Vector3 c=sample.Position+sample.Right*side*distance-Vector3.up*.4f;
+                         var facing=Quaternion.LookRotation(-sample.Right*side,Vector3.up);
+-                        if(!ClearOfRoad(samples,c,roadWidth*.5f+standRadius*venueScale+1)){VenueClearance.standRoadRejected++;continue;}
++                        if(!ClearOfRoad(venueRoad,c,roadWidth*.5f+standRadius*venueScale+1)){VenueClearance.standRoadRejected++;continue;}
+                         if(stands.Any(o=>Vector3.ProjectOnPlane(o.transform.position-c,Vector3.up).sqrMagnitude<22*22)){VenueClearance.standSpacingRejected++;continue;}
+                         if(ground!=null)
+                         {
+@@ -223,7 +224,7 @@
+                 foreach(float forwardOffset in new[]{2f,6,10})
+                 {
+                     var candidate=first.position+first.right*sideOffset+first.forward*forwardOffset;
+-                    if(!ClearOfRoad(samples,candidate,roadWidth*.5f+radius+1))continue;
++                    if(!ClearOfRoad(venueRoad,candidate,roadWidth*.5f+radius+1))continue;
+                     if(ground!=null)
+                     {
+                         float low=float.PositiveInfinity,high=float.NegativeInfinity;bool supported=true;
+@@ -320,14 +321,19 @@
+             new Vector3(.24f*scale,top-bottom,.24f*scale));
+         return true;
+     }
+-    static bool ClearOfRoad(IReadOnlyList<TrackRuntimeRoadSample> samples,Vector3 point,float radius)
+-    {
++    static bool ClearOfRoad(RaceDayVenueRoad road,Vector3 point,float radius)
++    {
++        var samples = road.Samples;
+         point.y=0;float square=radius*radius;
+-        for(int i=0;i<samples.Count;i++)
+-        {
+-            var a=samples[i].Position;var b=samples[(i+1)%samples.Count].Position;a.y=b.y=0;
+-            var d=b-a;float t=Mathf.Clamp01(Vector3.Dot(point-a,d)/Mathf.Max(.000001f,d.sqrMagnitude));
+-            if((point-(a+d*t)).sqrMagnitude<square)return false;
++        foreach (var range in road.Ranges)
++        {
++            if (range.Outside(point, radius)) continue;
++            for (int i = range.start; i < range.end; i++)
++            {
++                var a=samples[i].Position;var b=samples[(i+1)%samples.Count].Position;a.y=b.y=0;
++                var d=b-a;float t=Mathf.Clamp01(Vector3.Dot(point-a,d)/Mathf.Max(.000001f,d.sqrMagnitude));
++                if((point-(a+d*t)).sqrMagnitude<square)return false;
++            }
+         }
+         return true;
+     }
+diff --git a/Assets/Scripts/CourseSidePlanting.cs b/Assets/Scripts/CourseSidePlanting.cs
+--- a/Assets/Scripts/CourseSidePlanting.cs
++++ b/Assets/Scripts/CourseSidePlanting.cs
+@@ -204,14 +204,7 @@
+                 if(!Free(box)) return false;
+                 // Sweep the entire route, not just the current section. Reserve the
+                 // extra height needed for a steep chase ray at the outside rail.
+-                foreach (var other in route)
+-                {
+-                    Vector3 delta=p-other.Position;
+-                    float sq=delta.x*delta.x+delta.z*delta.z;
+-                    if(sq>3600) continue;
+-                    float keep=radius+file.roadWidth*.5f+Mathf.Max(RoadMargin,roof-other.Position.y+1.2f);
+-                    if(sq<keep*keep || sq<(36+radius)*(36+radius)&&TrackStuntRecord.IsProtected(file,other.Distance)) return false;
+-                }
++                if (!ClearOfRouteSamples(p, 60f, radius, roof)) return false;
+                 if(!routeIndex.IsClear(box,RoadMargin)) return false;
+                 if(!clearance.IsBoxClear(p,q,new Bounds(Vector3.up*((height+contact)*.5f),
+                     new Vector3(size.x,height-contact,size.z)),out _)) return false;
+diff --git a/Assets/Scripts/CourseSideScenery.cs b/Assets/Scripts/CourseSideScenery.cs
+--- a/Assets/Scripts/CourseSideScenery.cs
++++ b/Assets/Scripts/CourseSideScenery.cs
+@@ -35,6 +35,36 @@
+     {
+         readonly TrackStudioFile file;
+         readonly List<TrackRuntimeRoadSample> route;
++        // The samples are immutable for the duration of this planner. Keep
++        // exact extrema of consecutive runs so nearby folds of the course are
++        // visited in their original order, even across the start/finish seam.
++        const int SamplesPerRange = 32;
++        readonly struct RouteRange
++        {
++            readonly float minX, minZ, maxX, maxZ;
++
++            internal RouteRange(List<TrackRuntimeRoadSample> samples, int start)
++            {
++                var first = samples[start].Position;
++                minX = maxX = first.x;
++                minZ = maxZ = first.z;
++                int end = Mathf.Min(start + SamplesPerRange, samples.Count);
++                for (int i = start + 1; i < end; i++)
++                {
++                    var p = samples[i].Position;
++                    if (p.x < minX) minX = p.x;
++                    if (p.x > maxX) maxX = p.x;
++                    if (p.z < minZ) minZ = p.z;
++                    if (p.z > maxZ) maxZ = p.z;
++                }
++            }
++
++            // Subtract as in the exact test. Include contacts on the boundary.
++            internal bool Outside(Vector3 p, float reach) =>
++                p.x - maxX > reach || minX - p.x > reach ||
++                p.z - maxZ > reach || minZ - p.z > reach;
++        }
++        readonly RouteRange[] routeRanges;
+         readonly RaceDayPitSurface terrain;
+         readonly RaceDaySceneClearance clearance;
+         readonly CleanScenery20.RouteIndex routeIndex;
+@@ -47,6 +77,9 @@
+         {
+             file = build.File;
+             route = samples;
++            routeRanges = new RouteRange[(samples.Count + SamplesPerRange - 1) / SamplesPerRange];
++            for (int i = 0; i < routeRanges.Length; i++)
++                routeRanges[i] = new RouteRange(samples, i * SamplesPerRange);
+             routeIndex = new CleanScenery20.RouteIndex(file, samples);
+             theme = WorldExpansionCatalog.Index(file.trackId);
+             var parent = build.Root.transform;
+@@ -178,6 +211,34 @@
+             return false;
+         }
+ 
++        // Landmarks have an additional rectangular exclusion. Passing
++        // scenery uses the circular and stunt checks only. The exact segment
++        // and jump clearance test still follows both placement paths.
++        bool ClearOfRouteSamples(Vector3 center, float reach, float radius, float top,
++            float edgeX = -1f, float edgeZ = -1f)
++        {
++            float halfRoad = file.roadWidth * .5f;
++            for (int block = 0; block < routeRanges.Length; block++)
++            {
++                if (routeRanges[block].Outside(center, reach)) continue;
++                int start = block * SamplesPerRange;
++                int end = Mathf.Min(start + SamplesPerRange, route.Count);
++                for (int i = start; i < end; i++)
++                {
++                    var sample = route[i];
++                    Vector3 delta = center - sample.Position;
++                    float d2 = delta.x * delta.x + delta.z * delta.z;
++                    if (d2 > reach * reach) continue;
++                    if (edgeX >= 0 && Mathf.Abs(delta.x) <= edgeX && Mathf.Abs(delta.z) <= edgeZ) return false;
++                    float margin = Mathf.Max(RoadMargin, top - sample.Position.y + 1.2f);
++                    float limit = radius + halfRoad + margin;
++                    if (d2 < limit * limit) return false;
++                    if (d2 < (36f + radius) * (36f + radius) && TrackStuntRecord.IsProtected(file, sample.Distance)) return false;
++                }
++            }
++            return true;
++        }
++
+         bool Fit(Prop part, Vector3 center, Quaternion facing, float roadY)
+         {
+             var point = center + facing * Vector3.right * part.along;
+@@ -227,18 +288,7 @@
+             float halfRoad = file.roadWidth * .5f;
+             float edgeX = halfRoad + RoadMargin + bounds.extents.x;
+             float edgeZ = halfRoad + RoadMargin + bounds.extents.z;
+-            foreach (var sample in route)
+-            {
+-                Vector3 delta = bounds.center - sample.Position;
+-                float d2 = delta.x * delta.x + delta.z * delta.z;
+-                if (d2 > 70f * 70f) continue;
+-                // Reject obvious overlaps before the full segment and landing tests.
+-                if (Mathf.Abs(delta.x) <= edgeX && Mathf.Abs(delta.z) <= edgeZ) return false;
+-                float margin = Mathf.Max(RoadMargin, top - sample.Position.y + 1.2f);
+-                float limit = radius + halfRoad + margin;
+-                if (d2 < limit * limit) return false;
+-                if (d2 < (36f + radius) * (36f + radius) && TrackStuntRecord.IsProtected(file, sample.Distance)) return false;
+-            }
++            if (!ClearOfRouteSamples(bounds.center, 70f, radius, top, edgeX, edgeZ)) return false;
+ 
+             if (!routeIndex.IsClear(bounds, RoadMargin)) return false;
+ 
+diff --git a/Assets/Scripts/LoadingRun.cs b/Assets/Scripts/LoadingRun.cs
+new file mode 100644
+--- /dev/null
++++ b/Assets/Scripts/LoadingRun.cs
+@@ -0,0 +1,108 @@
++using UnityEngine;
++using UnityEngine.UI;
++
++// Unity-only path for devices without the Windows composition layer. The two
++// small meshes are local UI geometry. Only the car's transform has to move.
++public sealed class LoadingRun : Graphic
++{
++    const int Ink = 0x061024;
++    bool car;
++
++    internal static RectTransform Attach(Transform parent, bool vehicle)
++    {
++        var go = new GameObject(vehicle ? "RaceLoadingCar" : "RaceLoadingLane",
++            typeof(RectTransform), typeof(CanvasRenderer));
++        var rect = (RectTransform)go.transform;
++        rect.SetParent(parent, false);
++        rect.anchorMin = rect.anchorMax = new Vector2(.5f, .53f);
++        rect.pivot = new Vector2(0, 1);
++        rect.sizeDelta = vehicle ? new Vector2(68, 32) : new Vector2(632, 46);
++        rect.anchoredPosition = new Vector2(vehicle ? -298 : -304, -255.4f);
++        var run = go.AddComponent<LoadingRun>();
++        run.car = vehicle;
++        run.raycastTarget = false;
++        return rect;
++    }
++
++    static Color32 Rgb(int value) => new Color32((byte)(value >> 16), (byte)(value >> 8), (byte)value, 255);
++
++    static void Quad(VertexHelper mesh, int rgb, float x0, float x1, float y, float x2, float x3, float bottom)
++    {
++        int n = mesh.currentVertCount;
++        Color32 c = Rgb(rgb);
++        mesh.AddVert(new Vector3(x0,-y),c,Vector2.zero);
++        mesh.AddVert(new Vector3(x1,-y),c,Vector2.zero);
++        mesh.AddVert(new Vector3(x3,-bottom),c,Vector2.zero);
++        mesh.AddVert(new Vector3(x2,-bottom),c,Vector2.zero);
++        mesh.AddTriangle(n,n+1,n+2);
++        mesh.AddTriangle(n,n+2,n+3);
++    }
++
++    static void Strip(VertexHelper m, int color, float x, float y, float w, float h)
++        => Quad(m,color,x,x+w,y,x,x+w,y+h);
++
++    static void Disc(VertexHelper m, float x, float radius, int color)
++    {
++        int start = m.currentVertCount;
++        Color32 c = Rgb(color);
++        m.AddVert(new Vector3(x,-24),c,Vector2.zero);
++        for (int i=0; i<16; i++)
++        {
++            float a = Mathf.PI * i / 8;
++            m.AddVert(new Vector3(x+radius*Mathf.Cos(a),-24-radius*Mathf.Sin(a)),c,Vector2.zero);
++        }
++        for (int i=0; i<16; i++) m.AddTriangle(start,start+1+i,start+1+(i+1)%16);
++    }
++
++    protected override void OnPopulateMesh(VertexHelper m)
++    {
++        m.Clear();
++        if (!car)
++        {
++            Strip(m,0x041329,0,32,608,14);
++            Strip(m,0x7defff,1,32,601,2);
++            Strip(m,0x16406a,2,35,604,7);
++            Strip(m,0x168cc4,2,42,604,2);
++            for (int x=53;x<582;x+=24) Strip(m,0xa3dcf8,x,38,13,2);
++            for (int i=0;i<3;i++)
++            {
++                int x=5+i*10;
++                Quad(m,i==0?0xff4430:i==1?0xff9520:0xffdd43,x+4,x+10,33,x,x+6,44);
++            }
++            Strip(m,0xf1fbff,39,33,2,11);
++            Strip(m,Ink,602,4,4,40);
++            Strip(m,0xdffaff,603,4,2,40);
++            Strip(m,Ink,605,3,26,18);
++            for (int r=0;r<4;r++)
++                for (int x=r%2;x<6;x+=2) Strip(m,0xf7fcff,606+4*x,4+r*4,4,4);
++            return;
++        }
++        Strip(m,Ink,0,4,16,5);
++        Strip(m,0xff4436,1,5,13,2);
++        Quad(m,Ink,4,10,8,7,12,16);
++        Quad(m,Ink,26,38,1,9,55,13);
++        Quad(m,Ink,2,57,11,2,67,18);
++        Quad(m,Ink,2,67,18,4,68,27);
++        Quad(m,0xa40f29,3,55,13,4,66,24);
++        Quad(m,0xf52c2e,26,38,3,13,53,12);
++        Quad(m,0xf52c2e,3,57,12,4,64,20);
++        Quad(m,0xff8360,16,45,11,3,60,14);
++        Quad(m,Ink,26,38,4,17,50,12);
++        Quad(m,0x3fbbe6,27,30,5,21,30,11);
++        Quad(m,0x5ddcff,33,37,5,33,46,11);
++        Quad(m,0xe3fcff,33,37,5,33,41,8);
++        Quad(m,0xfff9dd,28,42,15,27,33,21);
++        Quad(m,0xffc330,57,63,15,61,66,20);
++        Strip(m,0xffffed,62,17,3,2);
++        Strip(m,0xff9245,3,15,5,3);
++        Strip(m,0xff6630,25,24,19,1);
++        for (int x=16;x<=53;x+=37)
++        {
++            Disc(m,x,8,Ink);
++            Disc(m,x,7,0x263a54);
++            Disc(m,x,5,0xe8f8ff);
++            Disc(m,x,3.5f,0x36648c);
++            Disc(m,x,1.5f,0xfaffff);
++        }
++    }
++}
+diff --git a/Assets/Scripts/LoadingRun.cs.meta b/Assets/Scripts/LoadingRun.cs.meta
+new file mode 100644
+--- /dev/null
++++ b/Assets/Scripts/LoadingRun.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: b85a12b8d3af575ebf8647a8cf627038
+diff --git a/Assets/Scripts/RaceDayPitLane.cs b/Assets/Scripts/RaceDayPitLane.cs
+--- a/Assets/Scripts/RaceDayPitLane.cs
++++ b/Assets/Scripts/RaceDayPitLane.cs
+@@ -51,6 +51,7 @@
+         var support = lane.Material("Pit support - brushed steel", new Color(.24f, .30f, .34f), .42f);
+         var sceneClearance = RaceDaySceneClearance.Capture(parent.parent, parent);
+         sceneClearance.TracePreparation("campaign.pit.clearance-and-surface");
++        var road = new RaceDayVenueRoad(samples);
+         var positions = new List<Vector3>();
+         float length = samples[samples.Count - 1].Distance;
+         for (int i = 0; i < 3; i++)
+@@ -73,11 +74,11 @@
+                     lane.PlacementCandidates++;
+                     var candidate = sample.Position + sample.Right * offset * side - Vector3.up * .4f;
+                     float clearance = roadWidth * .5f + 5.3f;
+-                    if (RoadDistance(samples, candidate) < clearance) continue;
++                    if (WithinRoadDistance(road, candidate, clearance)) continue;
+                     if (stands.Any(s => Vector3.ProjectOnPlane(s.transform.position - candidate, Vector3.up).sqrMagnitude < 15 * 15)) continue;
+                     if (positions.Any(p => (p - candidate).sqrMagnitude < 12 * 12)) continue;
+                     var facing = Quaternion.LookRotation(-sample.Right * side, Vector3.up);
+-                    if (!lane.TrySupportPose(candidate, facing, samples, roadWidth, surface, out var supported)) { lane.SupportRejected++;continue; }
++                    if (!lane.TrySupportPose(candidate, facing, road, roadWidth, surface, out var supported)) { lane.SupportRejected++;continue; }
+                     if (!water.Accept(supported, facing, new Bounds(new Vector3(0, -.08f, 0), new Vector3(8, .16f, 6))))
+                     { lane.SupportRejected++; continue; }
+                     if (!sceneClearance.IsBoxClear(supported, facing,
+@@ -249,7 +250,7 @@
+         foreach (var body in prop.GetComponentsInChildren<Rigidbody>(true)) { body.detectCollisions = false; body.isKinematic = true; Destroy(body); }
+         foreach (var collider in prop.GetComponentsInChildren<Collider>(true)) { collider.enabled = false; Destroy(collider); }
+     }
+-    bool TrySupportPose(Vector3 candidate, Quaternion rotation, IReadOnlyList<TrackRuntimeRoadSample> samples,
++    bool TrySupportPose(Vector3 candidate, Quaternion rotation, RaceDayVenueRoad road,
+         float roadWidth, RaceDayPitSurface surface, out Vector3 result)
+     {
+         result = candidate;
+@@ -258,10 +259,10 @@
+             foreach (float x in new[] { -3.3f, 3.3f })
+             {
+                 var outer = candidate + rotation * new Vector3(x, -.24f, -2.6f);
+-                var anchor = RoadAttachment(samples, candidate + rotation * new Vector3(x, 0, 0), roadWidth);
++                var anchor = RoadAttachment(road.Samples, candidate + rotation * new Vector3(x, 0, 0), roadWidth);
+                 if (Vector3.Distance(anchor, outer) > 38) return false;
+                 for (int step = 0; step <= 12; step++)
+-                    if (RoadDistance(samples, Vector3.Lerp(anchor, outer, step / 12f)) < roadWidth * .5f + .2f) return false;
++                    if (WithinRoadDistance(road, Vector3.Lerp(anchor, outer, step / 12f), roadWidth * .5f + .2f)) return false;
+             }
+             return true;
+         }
+@@ -326,16 +327,21 @@
+         return nearest.Position + nearest.Right * side * (width * .5f + .7f) - Vector3.up * .75f;
+     }
+ 
+-    static float RoadDistance(IReadOnlyList<TrackRuntimeRoadSample> samples, Vector3 p)
+-    {
++    static bool WithinRoadDistance(RaceDayVenueRoad road, Vector3 p, float radius)
++    {
++        var samples = road.Samples;
+         float best = float.PositiveInfinity; p.y = 0;
+-        for (int i = 0; i < samples.Count; i++)
+-        {
+-            var a = samples[i].Position; var b = samples[(i + 1) % samples.Count].Position; a.y = b.y = 0;
+-            var d = b - a; float t = Mathf.Clamp01(Vector3.Dot(p - a, d) / Mathf.Max(.000001f, d.sqrMagnitude));
+-            best = Mathf.Min(best, Vector3.Distance(p, a + d * t));
+-        }
+-        return best;
++        foreach (var range in road.Ranges)
++        {
++            if (range.Outside(p, radius)) continue;
++            for (int i = range.start; i < range.end; i++)
++            {
++                var a = samples[i].Position; var b = samples[(i + 1) % samples.Count].Position; a.y = b.y = 0;
++                var d = b - a; float t = Mathf.Clamp01(Vector3.Dot(p - a, d) / Mathf.Max(.000001f, d.sqrMagnitude));
++                best = Mathf.Min(best, Vector3.Distance(p, a + d * t));
++            }
++        }
++        return best < radius;
+     }
+ 
+     void Beam(Transform parent, string label, Vector3 a, Vector3 b, float thickness, Material material)
+@@ -372,6 +378,52 @@
+     void OnDestroy() { foreach (var material in ownedMaterials) if (material != null) Destroy(material); }
+ }
+ 
++
++// Bounds for consecutive segments in the immutable venue route. Preserve
++// the wraparound segment and the original order of all exact projections.
++internal sealed class RaceDayVenueRoad
++{
++    const int SegmentsPerRange = 32;
++    internal readonly IReadOnlyList<TrackRuntimeRoadSample> Samples;
++    internal readonly Range[] Ranges;
++
++    internal RaceDayVenueRoad(IReadOnlyList<TrackRuntimeRoadSample> samples)
++    {
++        Samples = samples;
++        Ranges = new Range[(samples.Count + SegmentsPerRange - 1) / SegmentsPerRange];
++        for (int i = 0; i < Ranges.Length; i++)
++            Ranges[i] = new Range(samples, i * SegmentsPerRange);
++    }
++
++    internal readonly struct Range
++    {
++        internal readonly int start, end;
++        readonly Vector3 min, max;
++
++        internal Range(IReadOnlyList<TrackRuntimeRoadSample> samples, int first)
++        {
++            start = first;
++            end = Mathf.Min(first + SegmentsPerRange, samples.Count);
++            var a = samples[first].Position;
++            var low = a; var high = a;
++            for (int i = first; i < end; i++)
++            {
++                var b = samples[(i + 1) % samples.Count].Position;
++                // The clamped projection is monotone on each axis. Include
++                // its rounded endpoint too, since a + (b - a) can differ from b.
++                var projectedEnd = a + (b - a);
++                low = Vector3.Min(low, Vector3.Min(b, projectedEnd));
++                high = Vector3.Max(high, Vector3.Max(b, projectedEnd));
++                a = b;
++            }
++            min = low; max = high;
++        }
++
++        internal bool Outside(Vector3 p, float radius) =>
++            p.x - max.x > radius || min.x - p.x > radius ||
++            p.z - max.z > radius || min.z - p.z > radius;
++    }
++}
+ 
+ // Samples the retained source triangles used by the rendered room-floor batches or world terrain.
+ // No physics collider is created, and decorative props cannot masquerade as supporting ground.
+diff --git a/Assets/Scripts/RaceDaySceneClearance.cs b/Assets/Scripts/RaceDaySceneClearance.cs
+--- a/Assets/Scripts/RaceDaySceneClearance.cs
++++ b/Assets/Scripts/RaceDaySceneClearance.cs
+@@ -56,7 +56,22 @@
+     sealed class Obstacle
+     {
+         public Renderer renderer;
+-        public Bounds bounds;
++        public readonly Bounds bounds;
++        readonly Vector3 min, max;
++
++        public Obstacle(Bounds box)
++        {
++            bounds = box;
++            min = box.min;
++            max = box.max;
++        }
++
++        // The same inclusive comparisons as Bounds.Intersects, with each
++        // renderer's captured extrema and the query's extrema computed once.
++        public bool Intersects(Vector3 low, Vector3 high) =>
++            min.x <= high.x && max.x >= low.x && min.z <= high.z && max.z >= low.z
++            && min.y <= high.y && max.y >= low.y;
++
+         public MeshFilter filter;
+         public Vector3[] vertices;
+         public int[] indices;
+@@ -143,6 +158,7 @@
+         var result = new RaceDaySceneClearance();
+         if (sceneRoot == null) return result;
+         var lowerLods = new HashSet<Renderer>();
++        var materials = new List<Material>();
+         foreach (var group in sceneRoot.GetComponentsInChildren<LODGroup>(true))
+         {
+             var levels = group.GetLODs(); var first = levels.Length > 0 ? new HashSet<Renderer>(levels[0].renderers) : null;
+@@ -162,13 +178,21 @@
+             var box = renderer.bounds;
+             // Short meadow blades are ground cover beneath outdoor seating, not a wall
+             // or a shrub. Preserve all taller vegetation and mixed-material structures.
+-            var materials = renderer.sharedMaterials;
+-            bool shortGrass = box.size.y <= 1f && materials.Length > 0;
+-            foreach(var material in materials) shortGrass &= material != null && material.shader != null
+-                && material.shader.name == "TurboToyRacers/Meadow Grass";
+-            if(shortGrass)continue;
++            if (box.size.y <= 1f)
++            {
++                renderer.GetSharedMaterials(materials);
++                bool shortGrass = materials.Count > 0;
++                foreach (var material in materials)
++                {
++                    var shader = material != null ? material.shader : null;
++                    if (shader != null && shader.name == "TurboToyRacers/Meadow Grass") continue;
++                    shortGrass = false;
++                    break;
++                }
++                if (shortGrass) continue;
++            }
+             if (box.size.sqrMagnitude < .00001f || !float.IsFinite(box.center.sqrMagnitude + box.size.sqrMagnitude)) continue;
+-            result.obstacles.Add(new Obstacle { renderer = renderer, bounds = box, filter = renderer.GetComponent<MeshFilter>() });
++            result.obstacles.Add(new Obstacle(box) { renderer = renderer, filter = renderer.GetComponent<MeshFilter>() });
+         }
+         return result;
+     }
+@@ -187,7 +211,7 @@
+         foreach (var obstacle in obstacles)
+         {
+             // Only check the lifetime of renderers that can actually overlap.
+-            if (!obstacle.bounds.Intersects(world) || obstacle.renderer == null) continue;
++            if (!obstacle.Intersects(low, high) || obstacle.renderer == null) continue;
+             obstacle.Load();
+             if (obstacle.vertices == null)
+             {
+diff --git a/Assets/Scripts/RaceLoadVerification.cs b/Assets/Scripts/RaceLoadVerification.cs
+--- a/Assets/Scripts/RaceLoadVerification.cs
++++ b/Assets/Scripts/RaceLoadVerification.cs
+@@ -325,7 +325,11 @@
+             CheckIt("Race revealed and loading layer released / " + track.TrackId, activeRun.loadingCardReleased);
+             activeRun = null;
+             CheckIt("Race remains ready after eight frames / " + track.TrackId, RaceManager.Instance != null && RaceManager.Instance.enabled && DynamicTrackRaceBootstrap.LastBuildSucceeded);
+-            if (mode == RaceMode.Campaign)
++            if (mode == RaceMode.Campaign && AfterHoursCup.UseStory)
++            {
++                yield return CheckCampaignHandoff(track);
++            }
++            else if (mode == RaceMode.Campaign)
+             {
+                 var campaignIntro = CampaignRaceIntro.Active;
+                 CheckIt("Campaign presentation retained / " + track.TrackId, campaignIntro != null && RaceManager.Instance.IsCampaignIntroPlaying);
+@@ -347,6 +351,66 @@
+             SceneManager.LoadScene("MainMenuScene"); yield return AwaitMenu();
+         }
+     }
++    // The ordinary timing suite keeps the original flythrough benchmark.
++    // With --ttr-after-hours-qa, test the shipping movie through the green light.
++    // Map timing is already stopped above. This runs only on the isolated profile.
++    IEnumerator CheckCampaignHandoff(RaceTrackDefinition track)
++    {
++        var movie = AfterHoursCup.Active;
++        CheckIt("Movie selected / " + track.TrackId, movie != null &&
++            movie.ClipId == track.TrackId && RaceManager.Instance.IsCampaignIntroPlaying);
++        if (movie == null) yield break;
++        double end = Time.realtimeSinceStartupAsDouble + 120;
++        long first = -1, last = -1;
++        bool played = false, audible = false;
++        var voice = movie.GetComponent<AudioSource>();
++        while (AfterHoursCup.Active != null && Time.realtimeSinceStartupAsDouble < end)
++        {
++            if (movie.Playing && movie.Frame >= 0)
++            {
++                if (first < 0) first = movie.Frame;
++                last = Math.Max(last, movie.Frame);
++                played = true;
++                audible |= voice != null && !voice.mute && voice.volume > 0 && voice.isPlaying;
++            }
++            yield return null;
++        }
++        CheckIt("Movie advanced and completed / " + track.TrackId, played && last > first &&
++            AfterHoursCup.LastClipId == track.TrackId && AfterHoursCup.LastResult == "completed",
++            first + " to " + last + " (" + AfterHoursCup.LastResult + ")");
++        CheckIt("Movie audio output / " + track.TrackId, audible);
++        end = Time.realtimeSinceStartupAsDouble + 8;
++        while (RaceManager.Instance != null && !RaceManager.Instance.IsRaceRunning &&
++            Time.realtimeSinceStartupAsDouble < end) yield return null;
++        bool green = RaceManager.Instance != null && RaceManager.Instance.IsRaceRunning;
++        CheckIt("Campaign green light / " + track.TrackId, green);
++        if (!green) yield break;
++        var car = FindAnyObjectByType<PlayerCarController>();
++        var chase = Camera.main == null ? null : Camera.main.GetComponent<CameraFollow>();
++        CheckIt("Chase restored / " + track.TrackId, car != null && chase != null &&
++            chase.isActiveAndEnabled && chase.Target == car.transform);
++        if (car == null) yield break;
++        var file = TrackFileService.Load(track.TrackFilePath);
++        var driver = new RaceVerificationDriver(car, file, TrackGeometryUtility.BuildSamples(file.road, 32))
++            { DrivingThrottle = 1f };
++        var origin = car.transform.position;
++        try
++        {
++            ArcadePlayerInput.VerificationThrottleOverride = driver.Throttle;
++            ArcadePlayerInput.VerificationSteeringOverride = driver.Steer;
++            yield return new WaitForSecondsRealtime(4);
++            float distance = Vector3.Distance(origin, car.transform.position);
++            CheckIt("Campaign car driving / " + track.TrackId, distance > 15 && car.RecoveryPlanarSpeed > 2 &&
++                RaceManager.Instance.IsRaceRunning && chase != null && chase.Target == car.transform,
++                distance.ToString("F1", CultureInfo.InvariantCulture) + " m from grid");
++        }
++        finally
++        {
++            ArcadePlayerInput.VerificationThrottleOverride = null;
++            ArcadePlayerInput.VerificationSteeringOverride = null;
++        }
++    }
++
+     void CaptureLoadingCard(string filename)
+     {
+         var canvas = GameObject.Find("RaceLoadingCard")?.GetComponent<Canvas>();
+diff --git a/Assets/Scripts/RaceLoadingScreen.cs b/Assets/Scripts/RaceLoadingScreen.cs
+--- a/Assets/Scripts/RaceLoadingScreen.cs
++++ b/Assets/Scripts/RaceLoadingScreen.cs
+@@ -28,6 +28,62 @@
+     EventSystem menuEvents;
+     bool previousNavigation;
+     double began;
++    RectTransform progressCar;
++    bool nativeProgress;
++    int completed;
++
++    // Checkpoints represent completed work, never an estimate of remaining time.
++    // A long stage leaves the car in place while the existing tire keeps spinning.
++    static readonly string[] RaceStages = {
++        "manager.before-build", "track.file", "road.mesh", "track.road",
++        "track.jumps", "track.presentation", "track.batching", "bootstrap.player",
++        "bootstrap.ai", "scenery.begin", "scenery.motion", "bootstrap.ready",
++        "manager.minimap", "manager.start-complete"
++    };
++
++    void BeginRun()
++    {
++        completed = 0;
++#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
++        if (native)
++        {
++            try
++            {
++                TTRSetProgress(0);
++                nativeProgress = true;
++            }
++            catch (EntryPointNotFoundException)
++            {
++                // An earlier tire plugin still supplies rotation.
++                nativeProgress = false;
++            }
++        }
++#endif
++        if (!nativeProgress && card != null)
++        {
++            LoadingRun.Attach(card.transform, false);
++            progressCar = LoadingRun.Attach(card.transform, true);
++        }
++        RaceLoadTrace.StageCompleted += StageCompleted;
++    }
++
++    void StageCompleted(string stage)
++    {
++        if (!loading || completed >= RaceStages.Length) return;
++        // Some challenge maps omit whole steps. Advance only on a later genuine
++        // milestone, and never finish on a failed build or an early scene event.
++        int index = Array.IndexOf(RaceStages, stage, completed);
++        if (index < 0) return;
++        if (index == RaceStages.Length - 1 && (RaceManager.Instance == null ||
++            !RaceManager.Instance.enabled || !DynamicTrackRaceBootstrap.LastBuildSucceeded)) return;
++        completed = index + 1;
++        float position = (float)completed / RaceStages.Length;
++#if UNITY_STANDALONE_WIN && !UNITY_EDITOR
++        if (nativeProgress) TTRSetProgress(position);
++#endif
++        if (progressCar != null)
++            progressCar.anchoredPosition = new Vector2(-298 + 528 * position, -255.4f);
++    }
+ 
+     // Spread PNG decoding over menu frames. An immediate launch can finish the
+     // remaining work synchronously. The three images live only in this menu.
+@@ -100,6 +156,7 @@
+             // Present the card before any blocking work. No minimum display time.
+             yield return null;
+             ShowNativeTire();
++            BeginRun();
+             RaceLoadTrace.Mark(native ? "loading.compositor" : "loading.unity");
+             if (RaceSession.Mode == RaceMode.Campaign) RaceSession.RequestCampaignIntro();
+             GameSceneFlow.AllowRaceSceneEntry();
+@@ -108,13 +165,9 @@
+             if (load == null) throw new InvalidOperationException("Could not start " + sceneName);
+             yield return load;
+             permissionGranted = false;
+-            // EndOfFrame is before Unity presents the race. Keep spinning until
+-            // the next update so a busy render thread cannot expose a gap.
+-            if (native)
+-            {
+-                yield return new WaitForEndOfFrame();
+-                yield return null;
+-            }
++            // Release composition at the first rendered race frame, before the
++            // countdown or movie is presented. No pause for the car to finish.
++            if (native) yield return new WaitForEndOfFrame();
+         }
+         finally
+         {
+@@ -196,6 +249,8 @@
+     static extern int TTRShowTire(IntPtr rgba, int size, float x, float y, float diameter, float angle, float speed);
+     [DllImport("TTRRaceTire", CallingConvention = CallingConvention.Cdecl)]
+     static extern void TTRHideTire();
++    [DllImport("TTRRaceTire", CallingConvention = CallingConvention.Cdecl)]
++    static extern void TTRSetProgress(float progress);
+ #endif
+ 
+     void ShowNativeTire()
+@@ -233,6 +288,7 @@
+     void Release()
+     {
+         if (!loading) return;
++        RaceLoadTrace.StageCompleted -= StageCompleted;
+         loading = false;
+ #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
+         if (native) { TTRHideTire(); native = false; }
+diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs b/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs
+--- a/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs
++++ b/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs
+@@ -3,7 +3,7 @@
+ using System.Diagnostics;
+ using System.Linq;
+ 
+-// Diagnostic only. Ordinary play pays a single false branch at each stage marker.
++// A transient loading card may observe real build stages. Detailed timing remains opt-in.
+ namespace TurboToyRacers.TrackCore
+ {
+ public static class RaceLoadTrace
+@@ -19,8 +19,10 @@
+         if (!Enabled) return;
+         Entries.Clear(); Active = true; clock.Restart(); Mark("Start Race invoked");
+     }
++    public static event Action<string> StageCompleted;
+     public static void Mark(string name)
+     {
++        StageCompleted?.Invoke(name);
+         if (!Enabled || !Active) return;
+         Entries.Add(new Entry { name = name, milliseconds = clock.Elapsed.TotalMilliseconds });
+     }
+diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/RouteStoryDressing50.cs b/Assets/TurboToyRacers/TrackCore/Runtime/RouteStoryDressing50.cs
+--- a/Assets/TurboToyRacers/TrackCore/Runtime/RouteStoryDressing50.cs
++++ b/Assets/TurboToyRacers/TrackCore/Runtime/RouteStoryDressing50.cs
+@@ -92,7 +92,74 @@
+  sealed class Piece {public string name;public GameObject prefab;public Vector3 offset;public float scale;public Bounds bounds;public Foot foot;}
+  static readonly Dictionary<string,GameObject> cache=new Dictionary<string,GameObject>();
+  static readonly Dictionary<string,Bounds> boundsCache=new Dictionary<string,Bounds>();
++ // Each span contains the original even samples in order. The camera uses
++ // a subset of these same positions. Nothing is resampled or interpolated.
++ const int StorySpanSize = 64;
++ static readonly float[] StoryViewScales = { 1f, .68f };
++
++ // Nonfinite or extreme inputs use the original full tests. Bounded positions
++ // also keep the corner transforms and squared distances clear of overflow.
++ static bool StoryBounded(Vector3 p) =>
++  Mathf.Abs(p.x)<=1e10f && Mathf.Abs(p.y)<=1e10f && Mathf.Abs(p.z)<=1e10f;
++
++ readonly struct StorySpan {
++  public readonly int first,end;
++  readonly Vector3 low,high;
++  readonly bool usable;
++
++  public StorySpan(IReadOnlyList<TrackRuntimeRoadSample> samples,int begin){
++   first=begin;
++   end=Math.Min(begin+StorySpanSize,samples.Count);
++   Vector3 lo=samples[begin].Position,hi=lo;
++   bool valid=StoryBounded(lo);
++   for(int n=begin+2;n<end;n+=2){
++    Vector3 p=samples[n].Position;
++    valid &= StoryBounded(p);
++    lo=Vector3.Min(lo,p);
++    hi=Vector3.Max(hi,p);
++   }
++   low=lo;high=hi;usable=valid;
++  }
++
++  // Clamping the renderer's center to the span gives a point no farther
++  // from these bounds than any sampled point. Use Unity's original metric.
++  public bool OutsideView(Bounds bounds,Vector3 center){
++   if(!usable)return false;
++   var nearest=new Vector3(Mathf.Clamp(center.x,low.x,high.x),
++                           Mathf.Clamp(center.y,low.y,high.y),
++                           Mathf.Clamp(center.z,low.z,high.z));
++   return bounds.SqrDistance(nearest)>1500;
++  }
++
++  static float MinAbs(float a,float b,float c,float d){
++   float lo=Mathf.Min(Mathf.Min(a,b),Mathf.Min(c,d));
++   float hi=Mathf.Max(Mathf.Max(a,b),Mathf.Max(c,d));
++   return Mathf.Max(0f,Mathf.Max(lo,-hi));
++  }
++
++  // For yaw, local X and Z each depend monotonically on world X and Z
++  // with fixed signs and have no Y term. Transform the four extrema using
++  // the original Quaternion * Vector3 operator, including its rounding.
++  // Combining the two independent minima can only UNDERestimate distance.
++  public bool OutsideFoot(Foot foot,Quaternion inverse,float margin){
++   if(!usable)return false;
++   Vector3 lo=low-foot.center,hi=high-foot.center;
++   Vector3 a=inverse*lo,b=inverse*hi;
++   Vector3 c=inverse*new Vector3(lo.x,lo.y,hi.z);
++   Vector3 d=inverse*new Vector3(hi.x,hi.y,lo.z);
++   float dx=Mathf.Max(0,MinAbs(a.x,b.x,c.x,d.x)-foot.half.x);
++   float dz=Mathf.Max(0,MinAbs(a.z,b.z,c.z,d.z)-foot.half.y);
++   return dx*dx+dz*dz>margin*margin;
++  }
++ }
++
++ static StorySpan[] StorySpans(IReadOnlyList<TrackRuntimeRoadSample> samples){
++  var spans=new StorySpan[(samples.Count+StorySpanSize-1)/StorySpanSize];
++  for(int i=0;i<spans.Length;i++)spans[i]=new StorySpan(samples,i*StorySpanSize);
++  return spans;
++ }
+  public static void Build(TrackStudioFile file,IReadOnlyList<TrackRuntimeRoadSample> samples,Transform root,int theme){
++  var spans=StorySpans(samples);
+   var used=new List<Foot>();foreach(var t in root.GetComponentsInChildren<Transform>()){
+    if(!t.name.StartsWith("Art station - Art50 connected ")&&!t.name.StartsWith("Furnished possession - ")&&!t.name.StartsWith("Room furniture - ")&&!t.name.StartsWith("Signature ")&&!(theme==0&&(t.name=="Art station - Bedroom sleeping and reading suite50"||t.name=="Art station - Bedroom window seat and reading corner22")))continue;
+    var b=BoundsOf(t.gameObject);used.Add(new Foot{center=b.center,half=new Vector2(b.extents.x,b.extents.z),rotation=Quaternion.identity});
+@@ -129,10 +196,10 @@
+       var original=f.center;bool repaired=false;
+       for(int repair=0;repair<8;repair++){
+        float angle=repair*45*Mathf.Deg2Rad;f.center=original+yaw*new Vector3(Mathf.Cos(angle)*6,0,Mathf.Sin(angle)*6);
+-       if(ObjectsClear(f,plan)&&Clear(f,used,file,samples,theme)){repaired=true;break;}
++       if(ObjectsClear(f,plan)&&Clear(f,used,file,samples,theme,spans)){repaired=true;break;}
+       }if(!repaired)f.center=original;
+      }
+-     if(!Clear(f,used,file,samples,theme)||!ObjectsClear(f,plan)){valid=false;break;}
++     if(!Clear(f,used,file,samples,theme,spans)||!ObjectsClear(f,plan)){valid=false;break;}
+      plan.Add(f);piece.foot=f;
+     }
+     if(!valid){if(drafting&&attempt==4)Debug.Log("[Art50 Drafting placement] index="+index+" side="+side+" no clear complete item plan");continue;}
+@@ -150,10 +217,10 @@
+     if(craftBench)CraftroomCuttingBenches31.Build(group,index);
+     if(theme==3||drafting||workshop||laundryBank||craftBench){
+      var b=LocalBounds(group);var support=new Foot{center=group.TransformPoint(b.center),half=new Vector2(b.extents.x,b.extents.z),rotation=group.rotation};
+-     if(!Clear(support,used,file,samples,theme)){if(drafting&&attempt==4)Debug.Log("[Art50 Drafting placement] index="+index+" side="+side+" support="+support.center+" half="+support.half+" rejected");group.gameObject.SetActive(false);UnityEngine.Object.Destroy(group.gameObject);continue;}
++     if(!Clear(support,used,file,samples,theme,spans)){if(drafting&&attempt==4)Debug.Log("[Art50 Drafting placement] index="+index+" side="+side+" support="+support.center+" half="+support.half+" rejected");group.gameObject.SetActive(false);UnityEngine.Object.Destroy(group.gameObject);continue;}
+      plan.Clear();plan.Add(support);
+     }
+-    if(!VisibleRoad(group,samples)){group.gameObject.SetActive(false);UnityEngine.Object.Destroy(group.gameObject);continue;}
++    if(!VisibleRoad(group,samples,spans)){group.gameObject.SetActive(false);UnityEngine.Object.Destroy(group.gameObject);continue;}
+     if(drafting)Debug.Log("[Art50 Drafting placement] accepted index="+index+" position="+group.position);
+     used.AddRange(plan);count++;props+=pieces.Count;break;
+    }
+@@ -182,9 +249,14 @@
+    result.Add(new Piece{name=name,prefab=prefab,bounds=bounds,offset=new Vector3(float.Parse(a[1],CultureInfo.InvariantCulture),0,float.Parse(a[2],CultureInfo.InvariantCulture)),scale=size/Mathf.Max(bounds.size.x,Mathf.Max(bounds.size.y,bounds.size.z))});
+   }return result;
+  }
+- static bool Clear(Foot f,List<Foot> used,TrackStudioFile file,IReadOnlyList<TrackRuntimeRoadSample> samples,int theme){
++ static bool Clear(Foot f,List<Foot> used,TrackStudioFile file,IReadOnlyList<TrackRuntimeRoadSample> samples,int theme,StorySpan[] spans){
+   var inverse=Quaternion.Inverse(f.rotation);float margin=file.roadWidth*.5f+1.7f;
+-  for(int n=0;n<samples.Count;n+=2){var local=inverse*(samples[n].Position-f.center);float dx=Mathf.Max(0,Mathf.Abs(local.x)-f.half.x),dz=Mathf.Max(0,Mathf.Abs(local.z)-f.half.y);if(dx*dx+dz*dz<margin*margin)return false;}
++  bool yaw=inverse.x==0f && inverse.z==0f && Mathf.Abs(inverse.y)<=2f && Mathf.Abs(inverse.w)<=2f &&
++   StoryBounded(f.center) && Mathf.Abs(f.half.x)<=1e10f && Mathf.Abs(f.half.y)<=1e10f && Mathf.Abs(margin)<=1e10f;
++  foreach(var span in spans){
++   if(yaw && span.OutsideFoot(f,inverse,margin))continue;
++   for(int n=span.first;n<span.end;n+=2){var local=inverse*(samples[n].Position-f.center);float dx=Mathf.Max(0,Mathf.Abs(local.x)-f.half.x),dz=Mathf.Max(0,Mathf.Abs(local.z)-f.half.y);if(dx*dx+dz*dz<margin*margin)return false;}
++  }
+   foreach(var gap in ProductionJumpBuilder.Gaps(file)){var pose=ProductionJumpBuilder.At(samples,(gap.startDistance+gap.endDistance)*.5f);var d=f.center-pose.Position;float radius=f.half.magnitude;bool river=theme==3||theme==4||theme==6||theme==7||theme==8;if(Mathf.Abs(Vector3.Dot(d,pose.Right))<(river?111:file.roadWidth*.65f)+radius&&Mathf.Abs(Vector3.Dot(d,pose.Tangent))<20+radius)return false;}
+   return ObjectsClear(f,used);
+  }
+@@ -196,11 +268,16 @@
+   }if(!separate)return false;
+   }return true;
+  }
+- static bool VisibleRoad(Transform group,IReadOnlyList<TrackRuntimeRoadSample> samples){
++ static bool VisibleRoad(Transform group,IReadOnlyList<TrackRuntimeRoadSample> samples,StorySpan[] spans){
+   var renderers=group.GetComponentsInChildren<Renderer>();foreach(var renderer in renderers){
+    var bounds=renderer.bounds;bounds.Expand(.8f);
+-   for(int n=0;n<samples.Count;n+=4){var pose=samples[n];if(bounds.SqrDistance(pose.Position)>1500)continue;var target=pose.Position+Vector3.up*.8f;
+-    foreach(float scale in new[]{1f,.68f}){var camera=pose.Position-pose.Tangent*24*scale+Vector3.up*28*scale;var d=target-camera;float length=d.magnitude;if(bounds.IntersectRay(new Ray(camera,d/length),out float hit)&&hit<length)return false;}
++   Vector3 center=bounds.center,extents=bounds.extents;
++   bool bounded=StoryBounded(center) && StoryBounded(extents) && extents.x>=0 && extents.y>=0 && extents.z>=0;
++   foreach(var span in spans){
++    if(bounded && span.OutsideView(bounds,center))continue;
++    for(int n=span.first;n<span.end;n+=4){var pose=samples[n];if(bounds.SqrDistance(pose.Position)>1500)continue;var target=pose.Position+Vector3.up*.8f;
++     foreach(float scale in StoryViewScales){var camera=pose.Position-pose.Tangent*24*scale+Vector3.up*28*scale;var d=target-camera;float length=d.magnitude;if(bounds.IntersectRay(new Ray(camera,d/length),out float hit)&&hit<length)return false;}
++    }
+    }
+   }return true;
+  }
