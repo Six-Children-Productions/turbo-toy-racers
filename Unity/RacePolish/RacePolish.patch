@@ -54,6 +54,125 @@ diff --git a/Assets/Scripts/CampaignRaceIntro.cs b/Assets/Scripts/CampaignRaceIn
          }
          return true;
      }
+diff --git a/Assets/Scripts/CircuitHazardSpawner.cs b/Assets/Scripts/CircuitHazardSpawner.cs
+--- a/Assets/Scripts/CircuitHazardSpawner.cs
++++ b/Assets/Scripts/CircuitHazardSpawner.cs
+@@ -1,6 +1,7 @@
+ using System.Collections.Generic;
+ using TurboToyRacers.TrackCore;
+ using UnityEngine;
++using UnityEngine.Rendering;
+ 
+ public static class CircuitHazardSpawner
+ {
+@@ -125,12 +126,90 @@
+         body=gameObject.AddComponent<Rigidbody>();body.isKinematic=true;body.useGravity=false;body.interpolation=RigidbodyInterpolation.Interpolate;
+         CircuitHazardSpawner.CreateWater(transform,4.8f,4.5f,variant);gameObject.AddComponent<WaterPuddleHazard>().Configure(4.8f,4.5f);
+         cloud=new GameObject("Rain cloud crown").transform;cloud.SetParent(transform,false);cloud.localPosition=Vector3.up*5.1f;
+-        if (!StormCloudVisual.TryCreate(cloud, phase))
++        if (StormCloudVisual.TryCreate(cloud, phase))
++        {
++            // Only the storm body uses mesh renderers. Rain, bolts and water
++            // stay on their own renderers with their original materials.
++            billows = cloud.GetComponentsInChildren<MeshRenderer>(true);
++            var visibility = Resources.Load<Shader>("TrackPolish/Native50/GantryVisibility50");
++            if (billows.Length > 0 && visibility && visibility.isSupported)
++            {
++                solid = billows[0].sharedMaterial;
++                corridor = new Material(visibility) { name = "Squall with racer sightline" };
++                corridor.SetColor("_BaseColor", new Color(.38f, .435f, .52f));
++                corridor.SetFloat("_Metallic", 0f);
++                corridor.SetFloat("_Smoothness", .08f);
++                corridor.SetFloat("_BumpScale", 0f);
++            }
++        }
++        else
+         {
+             for(int i=0;i<7;i++){float a=i*2.4f;CircuitHazardSpawner.Shape(cloud,"Soft cloud lobe",PrimitiveType.Sphere,new Vector3(Mathf.Sin(a)*1.15f,(i%3)*.24f,Mathf.Cos(a)*.75f),new Vector3(2.5f,1.35f,1.8f),CircuitHazardSpawner.Material(i%2==0?"Cloud light":"Cloud shade",i%2==0?new Color(.78f,.86f,.92f):new Color(.46f,.56f,.66f),.28f));}
+         }
+         for(int i=0;i<20;i++){var drop=CircuitHazardSpawner.Shape(transform,"Rain streak",PrimitiveType.Cube,new Vector3(Mathf.Sin(i*4.1f)*1.9f,1+(i%7)*.5f,Mathf.Cos(i*2.9f)*1.7f),new Vector3(.025f,.4f,.025f),CircuitHazardSpawner.Material("Rain translucent",new Color(.52f,.78f,.93f,.64f),.35f));drops.Add(drop.transform);}
+     }
++    // GantryCameraVisibility50 publishes this camera's target before the
++    // hazards render. Use its dithered sightline cut on just the three LOD
++    // meshes of a crossing storm, retaining the billows outside the cut.
++    private static readonly int ViewTarget = Shader.PropertyToID("_TTRGantryViewTarget");
++    private MeshRenderer[] billows;
++    private Material solid, corridor;
++    private Camera corridorView;
++
++    private void OnEnable()
++    {
++        RenderPipelineManager.beginCameraRendering += BeginView;
++        RenderPipelineManager.endCameraRendering += EndView;
++    }
++
++    private void OnDisable()
++    {
++        RenderPipelineManager.beginCameraRendering -= BeginView;
++        RenderPipelineManager.endCameraRendering -= EndView;
++        RestoreCrown();
++    }
++
++    private void OnDestroy()
++    {
++        if (corridor) Destroy(corridor);
++    }
++
++    private void BeginView(ScriptableRenderContext context, Camera camera)
++    {
++        if (!corridor || !cloud || !camera || camera.cameraType != CameraType.Game) return;
++        var scope = Shader.GetGlobalVector(ViewTarget);
++        if (scope.w < .5f) return;
++        Vector3 target = scope;
++        var center = cloud.position + Vector3.up * .24f;
++        if ((center - target).sqrMagnitude > 16f * 16f) return;
++
++        var eye = camera.transform.position;
++        var ray = target - eye;
++        float t = Vector3.Dot(center - eye, ray) / Mathf.Max(.01f, ray.sqrMagnitude);
++        if (t <= 0f || t >= 1f) return;
++        // The crown is wider than it is tall. Keep its usual appearance
++        // once the racer clears the shorter vertical edge of the silhouette.
++        var offset = center - (eye + ray * t);
++        float vertical = Vector3.Dot(offset, camera.transform.up);
++        float gap2 = offset.sqrMagnitude + .8f * vertical * vertical;
++        if (gap2 >= 3.5f * 3.5f) return;
++
++        corridorView = camera;
++        foreach (var surface in billows) surface.sharedMaterial = corridor;
++    }
++
++    private void EndView(ScriptableRenderContext context, Camera camera)
++    {
++        if (corridorView == camera) RestoreCrown();
++    }
++
++    private void RestoreCrown()
++    {
++        if (!corridorView) return;
++        foreach (var surface in billows) if (surface) surface.sharedMaterial = solid;
++        corridorView = null;
++    }
++
+     private void FixedUpdate(){if(body!=null)body.MovePosition(anchor+right*(Mathf.Sin(Time.time*.65f+phase)*amplitude));}
+     private void Update(){for(int i=0;i<drops.Count;i++){var p=drops[i].localPosition;p.y=.3f+Mathf.Repeat(4.4f-Time.time*6+i*.317f,4.4f);drops[i].localPosition=p;}}
+ }
+diff --git a/Assets/Scripts/CircuitLightRig.cs b/Assets/Scripts/CircuitLightRig.cs
+--- a/Assets/Scripts/CircuitLightRig.cs
++++ b/Assets/Scripts/CircuitLightRig.cs
+@@ -88,7 +88,11 @@
+         projection.Apply(true, true);
+         data.lightCookieOffset = start;
+         sun.cookie = projection;
+-        sun.intensity = basePower * (reef ? 1.19f : forest ? 1.13f : 1.08f);
++        // A full key clips the drift texture on fresh snow and the fracture lines
++        // on ice. Keep the moving projection and leave the skylight in the shadows.
++        float gain = id == "alpine_summit" ? .71f : id == "europa_ice" ? .74f :
++            reef ? 1.19f : forest ? 1.13f : 1.08f;
++        sun.intensity = basePower * gain;
+         meanPower = sun.intensity;
+     }
+ 
 diff --git a/Assets/Scripts/CourseSidePlanting.cs b/Assets/Scripts/CourseSidePlanting.cs
 --- a/Assets/Scripts/CourseSidePlanting.cs
 +++ b/Assets/Scripts/CourseSidePlanting.cs
@@ -298,6 +417,28 @@ new file mode 100644
 @@ -0,0 +1,2 @@
 +fileFormatVersion: 2
 +guid: b85a12b8d3af575ebf8647a8cf627038
+diff --git a/Assets/Scripts/PolishedRaceLighting.cs b/Assets/Scripts/PolishedRaceLighting.cs
+--- a/Assets/Scripts/PolishedRaceLighting.cs
++++ b/Assets/Scripts/PolishedRaceLighting.cs
+@@ -9,13 +9,16 @@
+   var component=raceRoot.AddComponent<PolishedRaceLighting>();raceRoot.AddComponent<RoomEnvironmentReflection>();
+   RenderSettings.ambientMode=AmbientMode.Trilight;RenderSettings.ambientSkyColor=new Color(.36f,.44f,.58f);RenderSettings.ambientEquatorColor=new Color(.19f,.23f,.29f);RenderSettings.ambientGroundColor=new Color(.065f,.055f,.045f);
+   string key=theme.ToLowerInvariant();bool attic=key.Contains("attic"),basement=key.Contains("basement"),garage=key.Contains("garage"),laundry=key.Contains("laundry"),garden=key.Contains("toybox");
++  // Let the car and the first weave marker read under the cabinet shadow.
++  bool airstrip = attic && raceRoot.TryGetComponent<TurboToyRacers.TrackCore.TrackBuildReport>(out var report)
++      && report.trackId == "attic_airstrip";
+   // Dynamic rooms need an explicit diffuse environment probe; no baked scene probe follows these generated furnishings.
+   var probe=new SphericalHarmonicsL2();probe.AddAmbientLight(attic?new Color(.29f,.255f,.215f):basement?new Color(.34f,.365f,.39f):new Color(.30f,.335f,.37f));probe.AddDirectionalLight(Vector3.up,new Color(.3f,.4f,.55f),.30f);probe.AddDirectionalLight(new Vector3(.4f,.3f,.6f).normalized,new Color(.6f,.46f,.32f),.12f);RenderSettings.ambientProbe=probe;
+   Shader.SetGlobalVector("_TTRDiffuseFloor",attic?new Vector4(.145f,.12f,.095f,0):basement?new Vector4(.18f,.195f,.21f,0):new Vector4(.15f,.1675f,.185f,0));
+   var reflection=Resources.Load<Cubemap>("TrackPolish/AAA/StudioReflection");if(reflection!=null){RenderSettings.defaultReflectionMode=DefaultReflectionMode.Custom;RenderSettings.customReflection=reflection;RenderSettings.reflectionIntensity=1;}
+-  foreach(var light in Object.FindObjectsByType<Light>())if(light.type==LightType.Directional){light.transform.rotation=Quaternion.Euler(attic?32:basement?64:garage?58:48,attic?-65:garage?20:-32,0);light.color=attic?new Color(1,.83f,.65f):basement?new Color(.88f,.93f,1):new Color(1,.965f,.89f);light.intensity=basement?1.23f:attic?1.48f:garage?1.46f:1.65f;light.shadows=LightShadows.Soft;light.shadowStrength=.84f;light.shadowBias=.025f;light.shadowNormalBias=.06f;light.GetUniversalAdditionalLightData().usePipelineSettings=false;}
++  foreach(var light in Object.FindObjectsByType<Light>())if(light.type==LightType.Directional){light.transform.rotation=Quaternion.Euler(attic?32:basement?64:garage?58:48,attic?-65:garage?20:-32,0);light.color=attic?new Color(1,.83f,.65f):basement?new Color(.88f,.93f,1):new Color(1,.965f,.89f);light.intensity=basement?1.23f:attic?1.48f:garage?1.46f:1.65f;light.shadows=LightShadows.Soft;light.shadowStrength=airstrip?.64f:.84f;light.shadowBias=.025f;light.shadowNormalBias=.06f;light.GetUniversalAdditionalLightData().usePipelineSettings=false;}
+   foreach(var authored in Object.FindObjectsByType<TurboToyRacers.TrackCore.AuthoredTrackLight25>()) {var practical=authored.GetComponent<Light>();if(practical!=null){var data=practical.GetUniversalAdditionalLightData();data.additionalLightsShadowResolutionTier=UniversalAdditionalLightData.AdditionalLightsShadowResolutionTierMedium;data.usePipelineSettings=false;}}
+-  var bounceObject=new GameObject("Soft reflected room light");bounceObject.transform.SetParent(raceRoot.transform,false);bounceObject.transform.rotation=Quaternion.Euler(38,145,0);var bounce=bounceObject.AddComponent<Light>();bounce.type=LightType.Directional;bounce.color=attic?new Color(1,.86f,.69f):new Color(.77f,.86f,1);bounce.intensity=basement?.65f:.44f;bounce.shadows=LightShadows.None;
++  var bounceObject=new GameObject("Soft reflected room light");bounceObject.transform.SetParent(raceRoot.transform,false);bounceObject.transform.rotation=Quaternion.Euler(38,145,0);var bounce=bounceObject.AddComponent<Light>();bounce.type=LightType.Directional;bounce.color=attic?new Color(1,.86f,.69f):new Color(.77f,.86f,1);bounce.intensity=basement?.65f:airstrip?.51f:.44f;bounce.shadows=LightShadows.None;
+   var volume=raceRoot.AddComponent<Volume>();volume.isGlobal=true;volume.priority=50;component.profile=ScriptableObject.CreateInstance<VolumeProfile>();volume.sharedProfile=component.profile;
+   var tone=component.profile.Add<Tonemapping>(true);tone.mode.Override(UsesArt50RoomTone(theme)?TonemappingMode.Neutral:TonemappingMode.ACES);
+   var color=component.profile.Add<ColorAdjustments>(true);color.postExposure.Override(.05f);color.contrast.Override(UsesArt50RoomTone(theme)?0f:3f);color.saturation.Override(-3f);
 diff --git a/Assets/Scripts/RaceDayPitLane.cs b/Assets/Scripts/RaceDayPitLane.cs
 --- a/Assets/Scripts/RaceDayPitLane.cs
 +++ b/Assets/Scripts/RaceDayPitLane.cs
@@ -692,6 +833,68 @@ diff --git a/Assets/Scripts/RaceLoadingScreen.cs b/Assets/Scripts/RaceLoadingScr
          loading = false;
  #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
          if (native) { TTRHideTire(); native = false; }
+diff --git a/Assets/Scripts/Stunts/ProductionStuntInstaller.cs b/Assets/Scripts/Stunts/ProductionStuntInstaller.cs
+--- a/Assets/Scripts/Stunts/ProductionStuntInstaller.cs
++++ b/Assets/Scripts/Stunts/ProductionStuntInstaller.cs
+@@ -20,11 +20,33 @@
+             var section=g.AddComponent<StuntSection>();section.productionPath=true;section.shape=record.kind=="loop"?StuntSection.Kind.Loop:StuntSection.Kind.Corkscrew;
+             section.StableId=record.id;section.RouteStart=record.startDistance;section.RouteSpan=record.roadSpan;section.RoadWidth=build.File.road.roadWidth;section.width=record.width;
+             section.BuildVisuals(build.RoadSurface.GetComponent<CircuitFinish>());
++            if (section.shape == StuntSection.Kind.Loop &&
++                ((build.File.trackId == "earth_orbit" && record.id == "earth_orbit:loop:01") ||
++                 (build.File.trackId == "army_battlefield" && record.id == "army_battlefield:loop:pilot01")))
++                LightLoopCrown(section.transform);
+             owner.Sections.Add(section);
+         }
+         foreach(var player in Object.FindObjectsByType<PlayerCarController>())owner.Register(player.gameObject);
+         foreach(var ai in Object.FindObjectsByType<AICarController>())owner.Register(ai.gameObject);
+         Physics.SyncTransforms();
++    }
++    static void LightLoopCrown(Transform section)
++    {
++        // The sun cannot reach the inverted lane. Aim up from the exit rail,
++        // feathering across the climb. The entire cone stays above the flat road.
++        var lamp = new GameObject("Loop crown uplight").AddComponent<Light>();
++        lamp.transform.SetParent(section, false);
++        var origin = new Vector3(10.8f, 2f, 20f);
++        var focus = new Vector3(0f, 19.2f, 21.5f);
++        lamp.transform.localPosition = origin;
++        lamp.transform.localRotation = Quaternion.LookRotation(focus - origin, Vector3.up);
++        lamp.type = LightType.Spot;
++        lamp.shadows = LightShadows.None;
++        lamp.color = new Color(1f, .95f, .89f);
++        lamp.range = 30f;
++        lamp.spotAngle = 76f;
++        lamp.innerSpotAngle = 36f;
++        lamp.intensity = 420f;
+     }
+     static StuntSection.Pose At(IReadOnlyList<TrackRuntimeRoadSample> samples,float distance)
+     {
+diff --git a/Assets/Scripts/Stunts/StuntTraversal.cs b/Assets/Scripts/Stunts/StuntTraversal.cs
+--- a/Assets/Scripts/Stunts/StuntTraversal.cs
++++ b/Assets/Scripts/Stunts/StuntTraversal.cs
+@@ -196,6 +196,21 @@
+         float side=Vector3.Dot(desired-target.position,target.up);
+         if(side<2){var horizontal=Vector3.ProjectOnPlane(target.up,Vector3.up);if(horizontal.sqrMagnitude>.001f)desired+=horizontal*((2-side)/horizontal.sqrMagnitude);else desired.y=target.position.y+target.up.y*lift;}
+         if(s.State==Phase.Falling)desired=target.position+(Vector3.up*14+s.Section.transform.right*25-s.Section.transform.forward*9)*scale;
++        else if (s.Section.productionPath && s.Section.shape == StuntSection.Kind.Loop &&
++                 (s.Section.StableId == "army_battlefield:loop:pilot01" || s.Section.StableId == "earth_orbit:loop:01"))
++        {
++            // The exit ribbon lies between a right-hand chase view and the entry.
++            // Follow the left approach, cross the open centre as the car climbs,
++            // then ease out on the exit side. Use arc distance even when braking.
++            float arc = Mathf.InverseLerp(0f, s.Section.Length, s.Model.Distance);
++            var approach = new Vector3(-8f * scale, 12f, Mathf.SmoothStep(-12f, 12f, arc / .18f));
++            var sideView = new Vector3(25f * scale, 10f, 20f);
++            var departure = new Vector3(17f * scale, 17f, 33f);
++            float climb = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(.18f, .44f, arc));
++            float exit = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(.72f, 1f, arc));
++            var eye = Vector3.Lerp(Vector3.Lerp(approach, sideView, climb), departure, exit);
++            desired = s.Section.transform.TransformPoint(eye);
++        }
+         if(s.State==Phase.Traversing)desired=ClearCameraSegment(s.Section,focus,desired);
+         float f=snap?1:1-Mathf.Exp(-6*Time.deltaTime);
+         Vector3 next=ClearCameraSegment(s.Section,camera.position,Vector3.Lerp(camera.position,desired,f));
 diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs b/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs
 --- a/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs
 +++ b/Assets/TurboToyRacers/TrackCore/Runtime/RaceLoadTrace.cs
@@ -856,3 +1059,148 @@ diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/RouteStoryDressing50.cs b/A
     }
    }return true;
   }
+diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs
+--- a/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs
++++ b/Assets/TurboToyRacers/TrackCore/Runtime/TrackRuntimeLoader.cs
+@@ -419,9 +419,94 @@
+             foreach(var importedLight in root.GetComponentsInChildren<Light>(true)) if(importedLight.GetComponent<AuthoredTrackLight25>() == null) UnityEngine.Object.DestroyImmediate(importedLight);
+             foreach(var listener in root.GetComponentsInChildren<AudioListener>(true)) UnityEngine.Object.DestroyImmediate(listener);
+             RaceLoadTrace.Mark("track.cleanup");
+-            if (file.presentationVersion >= 1) SceneryMeshBatcher.Build(root);
++            if (file.presentationVersion >= 1)
++            {
++                JoinHairpinRails(file, result.PlacedAssets);
++                SceneryMeshBatcher.Build(root);
++            }
+             RaceLoadTrace.Mark("track.batching");
+             return result;
++        }
++
++        // The generated 6 m display rails are spaced on the centreline. At these
++        // two turns adjacent inside centres can be just 24 cm apart. Keep every
++        // root, socket and physics proxy intact. Only fit the beam and its posts
++        // after driveability and recovery setup, before static mesh batching.
++        private static void JoinHairpinRails(TrackStudioFile file, List<TrackRuntimePlacedAsset> placed)
++        {
++            bool toybox = file.trackId == "toy_box_turnpike";
++            if (!toybox && file.trackId != "craft_table_circuit") return;
++            if (!ProductionTrackBuilder.IsProduction(file) || !Mathf.Approximately(file.roadWidth, 15f)) return;
++
++            // Six paired spans at 489 m and 730 m, plus an untouched anchor at
++            // each end. Decline edited layouts or a changed rail prefab.
++            int first = toybox ? 170 : 258;
++            string asset = toybox ? "ttr:toybox-turbo-trouble:rail-plastic:v1"
++                                  : "ttr:craftroom-cardboard-clash:rail-storagebin:v1";
++            if (placed.Count < first + 16) return;
++            var visuals = new Transform[16];
++            for (int i = 0; i < 16; ++i)
++            {
++                var piece = placed[first + i];
++                var r = piece.Record;
++                if (r.assetId != asset || r.kind != TrackStudioObjectKind.AutoRail ||
++                    r.instanceId != $"{file.trackId}:Rails:{first + i:0000}" || r.scale != Vector3.one) return;
++                var visual = piece.Instance.transform.Find("Visual");
++                if (visual == null || visual.childCount != 4 || visual.Find("LOD0_RailBeam") == null ||
++                    visual.Find("RailPost") == null || visual.Find("RailPost.001") == null ||
++                    visual.Find("RailPost.002") == null) return;
++                visuals[i] = visual;
++            }
++
++            Vector3 Centre(int i) => placed[first + i].Record.position;
++            Vector3 Along(int i) => placed[first + i].Record.rotation * ((i & 1) == 0 ? Vector3.right : Vector3.left);
++            int inside = toybox ? 0 : 1;
++            var apex = toybox ? new Vector3(113.39f, 0, -17.08f) : new Vector3(-47.60f, 0, 17.16f);
++            if ((Centre(6 + inside) - apex).sqrMagnitude > .01f ||
++                (Centre(6 + inside) - Centre(8 + inside)).sqrMagnitude >= 4f) return;
++
++            var joints = new Vector3[14];
++            for (int side = 0; side < 2; ++side)
++            {
++                joints[side] = Centre(side) + Along(side) * 3f;
++                joints[12 + side] = Centre(14 + side) - Along(14 + side) * 3f;
++                for (int i = 2 + side; i < 12; i += 2)
++                {
++                    var a = Centre(i);
++                    var b = Centre(i + 2);
++                    // Bow the shared joint towards the tangent intersection.
++                    // A bare midpoint cuts into the road on the outside.
++                    joints[i] = (a + b) * .5f + (Along(i) - Along(i + 2)) * (.25f * Vector3.Distance(a, b));
++                }
++            }
++            // Share the shortest inside spans with their neighbours, retaining
++            // the apex. This keeps the three posts on each beam spaced apart.
++            for (int i = 4 + inside; i <= 8 + inside; i += 4)
++                joints[i] = (joints[i - 2] + joints[i + 2]) * .5f;
++            for (int i = 2; i < 14; ++i)
++            {
++                var span = joints[i] - joints[i - 2];
++                if (span.magnitude > 11f || Vector3.Dot(span, Along(i)) < 1.5f || Mathf.Abs(span.y) > .01f) return;
++            }
++            for (int i = 2; i < 14; ++i)
++            {
++                var visual = visuals[i];
++                var span = joints[i] - joints[i - 2];
++                var turn = Quaternion.FromToRotation(Along(i), span);
++                visual.SetPositionAndRotation((joints[i] + joints[i - 2]) * .5f, turn * visual.rotation);
++                float ratio = span.magnitude / 6f;
++                var beam = visual.Find("LOD0_RailBeam");
++                beam.localScale = Vector3.Scale(beam.localScale, new Vector3(ratio, 1, 1));
++                for (int j = 0; j < visual.childCount; ++j)
++                {
++                    var post = visual.GetChild(j);
++                    if (post == beam) continue;
++                    var offset = post.localPosition;
++                    offset.x *= ratio;
++                    post.localPosition = offset;
++                }
++            }
++            if (RaceLoadTrace.Enabled) Debug.Log("[Hairpin rails] " + file.trackId + " joined 12 visual spans.");
+         }
+ 
+         public static bool ConfigureRaceManager(
+@@ -994,9 +1079,15 @@
+                 result.AiSpawnObjects.Add(CreateMarker($"AI_Spawn_{i + 1:00}", spawnParent, file.raceSetup.aiSpawns[i]));
+             }
+ 
++            // The minimap, progress route and AI fallback order these markers by name.
++            // Use a single width so 1000 sorts after 999. Preserve existing short IDs.
++            int last = file.raceSetup.aiWaypoints.Count - 1;
++            string digits = "000";
++            for (int remaining = last; remaining >= 1000; remaining /= 10) digits += "0";
+             for (int i = 0; i < file.raceSetup.aiWaypoints.Count; i++)
+             {
+-                GameObject waypoint = CreateMarker($"Waypoint_{i:000}", waypointParent, file.raceSetup.aiWaypoints[i]);
++                string waypointName = "Waypoint_" + i.ToString(digits, System.Globalization.CultureInfo.InvariantCulture);
++                GameObject waypoint = CreateMarker(waypointName, waypointParent, file.raceSetup.aiWaypoints[i]);
+                 result.AiWaypoints.Add(waypoint.transform);
+             }
+         }
+diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionArt50Districts.cs b/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionArt50Districts.cs
+--- a/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionArt50Districts.cs
++++ b/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionArt50Districts.cs
+@@ -214,7 +214,9 @@
+                 float radiusSq=u*u+v*v,edge=Mathf.Pow(Mathf.Clamp01(1-radiusSq),1.8f);float spine=u-Mathf.Sin(v*3.1f+seed)*.24f;
+                 float crest=Mathf.Exp(-spine*spine*7.6f);p.y=Art50CachedTerrainSurfaceY(p)+height*edge*(.27f+crest*.73f)-.035f;points[z*(columns+1)+x]=p;
+             }
+-            B(art50MountainMaterial).Grid(points,columns,rows);
++            // The low banks meet the snowfield directly. Continue its world-space
++            // texture across their edges and let their normals define the raised crest.
++            B(alpineGround != null ? alpineGround : art50MountainMaterial).Grid(points,columns,rows);
+         }
+         void BuildArt50AlpineTreeLine() {
+             for(int k=0;k<92;k++) {
+diff --git a/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionEnvironment.cs b/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionEnvironment.cs
+--- a/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionEnvironment.cs
++++ b/Assets/TurboToyRacers/TrackCore/Runtime/WorldExpansionEnvironment.cs
+@@ -179,9 +179,11 @@
+             float blend=1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(inner,outer,expandedAcross));
+             return originalMask+Mathf.Max(0,expandedMask-originalMask)*blend;
+         }
++        Material alpineGround;
+         void BuildGround(){
+             if(!IsFloating(theme)){
+                 var m=Own(TactileMaterials.Create("Blended biome ground",16,Soil[theme]));m.shader=Resources.Load<Shader>(theme==1?"JungleRainforest/RainforestGround":"WorldExpansion/WorldExpansionGround");m.SetFloat("_Theme",theme);m.SetColor("_BaseColor",Soil[theme]);if(theme==19){var native=Resources.Load<Material>("Art50/Materials/lunar_regolith");if(native==null)throw new System.InvalidOperationException("Native comet aggregate material missing");m.CopyPropertiesFromMaterial(native);m.shader=Resources.Load<Shader>("Art50/PlanetaryDust42");m.SetColor("_BaseColor",new Color(.49f,.50f,.51f));}if(theme==16){var native=Resources.Load<Material>("Art50/Materials/lunar_regolith");if(native==null)throw new System.InvalidOperationException("Native aggregate material missing");m.CopyPropertiesFromMaterial(native);m.shader=Resources.Load<Shader>("Art50/PlanetaryDust42");m.SetColor("_BaseColor",new Color(.50f,.39f,.24f));}if(theme==12||theme==14){var native=Resources.Load<Material>("Art50/Materials/lunar_regolith");if(native==null)throw new System.InvalidOperationException("Native regolith required for planetary dust");m.CopyPropertiesFromMaterial(native);m.shader=Resources.Load<Shader>("Art50/PlanetaryDust42");m.SetColor("_BaseColor",theme==12?new Color(.83f,.43f,.25f):new Color(.73f,.65f,.53f));}if(theme==11){var native=Resources.Load<Material>("Art50/Materials/lunar_regolith");if(native==null)throw new System.InvalidOperationException("Lunar native regolith material not imported");m.shader=native.shader;m.CopyPropertiesFromMaterial(native);}
++                if (theme == 3) alpineGround = m;
+                 if(theme==19)BuildCometBody(m);else{
+                 var terrain=new Batch();float minX=bounds.min.x-260,minZ=bounds.min.z-260;float step=Art50TerrainGridStep;int nx=Mathf.CeilToInt((bounds.size.x+520)/step),nz=Mathf.CeilToInt((bounds.size.z+520)/step);
+                 var v=new Vector3[(nx+1)*(nz+1)];for(int z=0;z<=nz;z++)for(int x=0;x<=nx;x++){var p=new Vector3(minX+x*step,0,minZ+z*step);p.y=theme==11?Art50CachedTerrainCorner(x,z):CachedTerrainSurfaceCorner(p);v[z*(nx+1)+x]=p;}
