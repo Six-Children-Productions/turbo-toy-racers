@@ -1,0 +1,3 @@
+4fc044d5c28c0e0d1586d286084dd9e422f24c59f06cf0aa1d200cb61f0d0f67  Turbo-Toy-Racers-Windows-2026.12.15-Setup.exe
+cced8b881ad511e58994c2dbb013614da1843e54a5edaa31e7e8d325e43e566d  Turbo-Toy-Racers-Windows-2026.12.15-After-Hours-Cup.7z
+9807ef73d7120ab80bb4b126fdaf35bfac4580a31023e2f7b522efc6677631e7  Turbo-Toy-Racers-Windows-2026.12.15-Game.7z

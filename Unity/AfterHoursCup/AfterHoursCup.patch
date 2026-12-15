@@ -1,0 +1,439 @@
+diff --git a/Assets/Scripts/AfterHoursCup.cs b/Assets/Scripts/AfterHoursCup.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9afba8f5b92f435e3b9f1da27d9bc9401e321c27
+--- /dev/null
++++ b/Assets/Scripts/AfterHoursCup.cs
+@@ -0,0 +1,316 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using UnityEngine;
++using UnityEngine.InputSystem;
++using UnityEngine.UI;
++using UnityEngine.Video;
++
++// A single scene-local decoder. The race owns its state, countdown, HUD and
++// rewards. This component holds presentation only until the handoff.
++[DefaultExecutionOrder(1150)]
++public sealed class AfterHoursCup : MonoBehaviour
++{
++    const string FinalTrack = "comet_run";
++    const float PrepareTimeout = 8f, StallTimeout = 5f, SwingSeconds = 1.1f;
++    static readonly bool StoryVerification =
++        Array.IndexOf(Environment.GetCommandLineArgs(), "--ttr-after-hours-qa") >= 0;
++    // Existing flythrough and load benchmarks still exercise their original route.
++    internal static bool UseStory => !RaceSession.Verification || StoryVerification;
++    internal static string VerificationDirectory;
++    public static AfterHoursCup Active { get; private set; }
++    public static string LastResult { get; private set; }
++    public static string LastClipId { get; private set; }
++    public static int Opens { get; private set; }
++    public string ClipId { get; private set; }
++    public bool Ending => ClipId == "ending";
++    public bool Prepared => video != null && video.isPrepared;
++    public bool Playing => video != null && video.isPlaying;
++    public bool SkipArmed { get; private set; }
++    public long Frame => video != null ? video.frame : -1;
++    public double Seconds => video != null ? video.time : 0;
++    public bool Swinging => chase != null;
++
++    VideoPlayer video;
++    AudioSource soundtrack;
++    RawImage picture;
++    Canvas sheet;
++    Text hint;
++    GameObject racer;
++    Action resume;
++    float savedScale;
++    bool savedAudioPause, started, restored;
++    double lastProgress, startedAt, swingAt;
++    long lastFrame = -1;
++    string result;
++
++    Camera chase;
++    CameraFollow follow;
++    Vector3 gridPosition;
++    Quaternion gridRotation;
++    readonly List<Canvas> hidden = new List<Canvas>();
++
++    internal static bool TryIntro(string id, GameObject car, Action countdown)
++    {
++        if (RaceSession.Mode != RaceMode.Campaign || !UseStory || CampaignProgress.TrackIndex(id) < 0)
++            return false;
++        return Open(id, car, countdown);
++    }
++
++    // Called only for first place, AFTER AwardRaceRewards has processed the actual
++    // result. Finishing outside the unlock criteria follows the ordinary retry flow.
++    internal static bool TryEnding(Action showResult)
++    {
++        if (RaceSession.Mode != RaceMode.Campaign || !UseStory || !RaceSession.PaidResult.HasValue
++            || TrackCatalog.GetSelectedTrackId() != FinalTrack) return false;
++        var tracks = TrackCatalog.GetTracks();
++        if (tracks.Length == 0 || tracks[tracks.Length - 1].TrackId != FinalTrack
++            || CampaignProgress.CompletedStages != tracks.Length || !CampaignProgress.HasWon(FinalTrack))
++            return false;
++        return Open("ending", null, showResult);
++    }
++
++    static bool Open(string id, GameObject car, Action next)
++    {
++        if (Active != null) return false;
++        LastClipId = id;
++        LastResult = null;
++        AfterHoursCup movie = null;
++        try
++        {
++            string folder = Path.Combine(Application.streamingAssetsPath, "AfterHoursCup");
++            if (StoryVerification && RaceSession.Verification && !string.IsNullOrEmpty(VerificationDirectory))
++                folder = VerificationDirectory;
++            string path = Path.Combine(folder, id + ".mp4");
++            if (!File.Exists(path))
++            {
++                LastResult = "missing";
++                Debug.LogWarning("[After-Hours Cup] Missing " + id + ". Proceeding without movie.");
++                return false;
++            }
++            movie = new GameObject("After-Hours Cup").AddComponent<AfterHoursCup>();
++            Active = movie;
++            movie.ClipId = id;
++            movie.racer = car;
++            movie.resume = next;
++            movie.savedScale = Time.timeScale;
++            movie.savedAudioPause = AudioListener.pause;
++            Time.timeScale = 0f;
++            AudioListener.pause = true;
++            movie.Prepare(path);
++            Opens++;
++            return true;
++        }
++        catch (Exception e)
++        {
++            LastResult = "error";
++            Debug.LogWarning("[After-Hours Cup] " + id + " could not open. " + e.Message);
++            if (movie != null) { movie.Restore(); Destroy(movie.gameObject); }
++            return false;
++        }
++    }
++
++    void Prepare(string path)
++    {
++        soundtrack = gameObject.AddComponent<AudioSource>();
++        soundtrack.playOnAwake = false;
++        soundtrack.spatialBlend = 0f;
++        soundtrack.ignoreListenerPause = true;
++        soundtrack.volume = Mathf.Clamp01(GameSaveSystem.GetMasterVolume());
++        video = gameObject.AddComponent<VideoPlayer>();
++        video.playOnAwake = false;
++        video.isLooping = false;
++        video.waitForFirstFrame = true;
++        video.skipOnDrop = true;
++        video.timeUpdateMode = VideoTimeUpdateMode.UnscaledGameTime;
++        video.renderMode = VideoRenderMode.APIOnly;
++        video.audioOutputMode = VideoAudioOutputMode.AudioSource;
++        video.controlledAudioTrackCount = 1;
++        video.EnableAudioTrack(0, true);
++        video.SetTargetAudioSource(0, soundtrack);
++        video.source = VideoSource.Url;
++        video.url = new Uri(path).AbsoluteUri;
++        video.errorReceived += Failed;
++        video.loopPointReached += ReachedEnd;
++        lastProgress = Time.realtimeSinceStartupAsDouble;
++        video.Prepare();
++    }
++
++    // Deliberately create the overlay in LateUpdate. The race HUD locates its
++    // canvas during Start, and must never attach controls to this temporary one.
++    void CreateSheet()
++    {
++        var root = new GameObject("Story", typeof(RectTransform), typeof(Canvas),
++            typeof(CanvasScaler), typeof(GraphicRaycaster), typeof(Image));
++        root.transform.SetParent(transform, false);
++        sheet = root.GetComponent<Canvas>();
++        sheet.renderMode = RenderMode.ScreenSpaceOverlay;
++        sheet.sortingOrder = 31000; // Under the tire card until loading releases.
++        root.GetComponent<Image>().color = Color.black;
++        var scaler = root.GetComponent<CanvasScaler>();
++        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
++        scaler.referenceResolution = new Vector2(1280, 720);
++        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
++        var screen = new GameObject("Picture", typeof(RectTransform), typeof(RawImage), typeof(AspectRatioFitter));
++        screen.transform.SetParent(root.transform, false);
++        picture = screen.GetComponent<RawImage>();
++        picture.enabled = false;
++        picture.raycastTarget = false;
++        var fit = screen.GetComponent<AspectRatioFitter>();
++        fit.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
++        fit.aspectRatio = 16f / 9f;
++
++        var panel = new GameObject("Skip", typeof(RectTransform), typeof(Image));
++        var rect = panel.GetComponent<RectTransform>();
++        rect.SetParent(root.transform, false);
++        rect.anchorMin = rect.anchorMax = rect.pivot = Vector2.one;
++        rect.anchoredPosition = new Vector2(-20, -16);
++        rect.sizeDelta = new Vector2(196, 38);
++        panel.GetComponent<Image>().color = new Color(.015f,.03f,.08f,.78f);
++        hint = new GameObject("Keys", typeof(RectTransform), typeof(Text)).GetComponent<Text>();
++        hint.rectTransform.SetParent(rect, false);
++        hint.rectTransform.anchorMin = Vector2.zero;
++        hint.rectTransform.anchorMax = Vector2.one;
++        hint.rectTransform.offsetMin = hint.rectTransform.offsetMax = Vector2.zero;
++        hint.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
++        hint.text = "SPACE  /  A    Skip";
++        hint.fontSize = 19;
++        hint.fontStyle = FontStyle.Bold;
++        hint.alignment = TextAnchor.MiddleCenter;
++    }
++
++    internal static bool SkipHeld
++    {
++        get
++        {
++            var keys = Keyboard.current;
++            if (keys != null && (keys.spaceKey.isPressed || keys.enterKey.isPressed || keys.escapeKey.isPressed))
++                return true;
++            foreach (var pad in Gamepad.all)
++                if (pad.enabled && pad.buttonSouth.isPressed) return true;
++            return false;
++        }
++    }
++
++    static bool SkipPressed()
++    {
++        var keys = Keyboard.current;
++        if (keys != null && (keys.spaceKey.wasPressedThisFrame || keys.enterKey.wasPressedThisFrame
++            || keys.escapeKey.wasPressedThisFrame)) return true;
++        foreach (var pad in Gamepad.all)
++            if (pad.enabled && pad.buttonSouth.wasPressedThisFrame) return true;
++        return false;
++    }
++
++    void Failed(VideoPlayer source, string message)
++    {
++        Debug.LogWarning("[After-Hours Cup] " + ClipId + ": " + message);
++        result = "error";
++    }
++
++    void ReachedEnd(VideoPlayer source) { if (result == null) result = "completed"; }
++
++    void LateUpdate()
++    {
++        if (restored) return;
++        try
++        {
++            if (!Step()) return;
++        }
++        catch (Exception e)
++        {
++            Debug.LogWarning("[After-Hours Cup] " + ClipId + ": " + e.Message);
++            result = "error";
++        }
++        LastResult = result;
++        Debug.Log("[After-Hours Cup] " + ClipId + " " + result);
++        Restore();
++        Destroy(gameObject);
++        resume?.Invoke();
++    }
++
++    bool Step()
++    {
++        var now = Time.realtimeSinceStartupAsDouble;
++        if (sheet == null) CreateSheet();
++        if (RaceLoadingScreen.Active && now - lastProgress < PrepareTimeout) return false;
++        // Wait for a neutral frame after entering from the menu or racing with
++        // the A button held. Require a fresh press, never just a held button.
++        if (SkipArmed && SkipPressed()) { result = "skipped"; return true; }
++        if (!SkipArmed && !SkipHeld) SkipArmed = true;
++        if (result != null)
++        {
++            if (result != "completed" || ClipId != FinalTrack || racer == null) return true;
++            return SwingToGrid(now);
++        }
++        if (!started && Prepared)
++        {
++            if (video.width > 0 && video.height > 0)
++                picture.GetComponent<AspectRatioFitter>().aspectRatio = (float)video.width / video.height;
++            lastProgress = startedAt = now;
++            started = true;
++            video.Play();
++        }
++        if (started && Frame >= 0 && video.texture != null)
++        {
++            picture.texture = video.texture;
++            picture.enabled = true;
++            if (Frame != lastFrame) { lastProgress = now; lastFrame = Frame; }
++        }
++        hint.transform.parent.gameObject.SetActive(SkipArmed && (!started || now - startedAt < 3.5));
++        if (now - lastProgress < (started ? StallTimeout : PrepareTimeout)) return false;
++        result = "timeout";
++        return true;
++    }
++
++    bool SwingToGrid(double now)
++    {
++        if (chase == null)
++        {
++            chase = Camera.main;
++            if (chase == null) return true;
++            follow = chase.GetComponent<CameraFollow>();
++            if (follow == null || !follow.enabled || follow.Target != racer.transform) { chase = null; return true; }
++            gridPosition = chase.transform.position;
++            gridRotation = chase.transform.rotation;
++            follow.enabled = false;
++            swingAt = now;
++            sheet.enabled = false;
++            foreach (var canvas in FindObjectsByType<Canvas>())
++                if (canvas.enabled && canvas.renderMode != RenderMode.WorldSpace)
++                { hidden.Add(canvas); canvas.enabled = false; }
++        }
++        float u = Mathf.SmoothStep(0f, 1f, (float)(now - swingAt) / SwingSeconds);
++        var pivot = racer.transform.position;
++        var offset = Quaternion.AngleAxis((1f - u) * 52f, Vector3.up) * (gridPosition - pivot);
++        var eye = pivot + offset * Mathf.Lerp(.44f, 1f, u);
++        var look = Quaternion.LookRotation(pivot - eye, Vector3.up);
++        chase.transform.SetPositionAndRotation(eye, Quaternion.Slerp(look, gridRotation, u));
++        return u >= 1f;
++    }
++
++    void Restore()
++    {
++        if (restored) return;
++        restored = true;
++        if (Active == this) Active = null;
++        Time.timeScale = savedScale;
++        AudioListener.pause = savedAudioPause;
++        if (sheet != null) sheet.enabled = false;
++        if (chase != null && follow != null && !follow.enabled)
++        {
++            chase.transform.SetPositionAndRotation(gridPosition, gridRotation);
++            follow.enabled = true;
++        }
++        foreach (var canvas in hidden) if (canvas != null) canvas.enabled = true;
++        if (soundtrack != null) soundtrack.mute = true;
++        if (video != null)
++        {
++            video.errorReceived -= Failed;
++            video.loopPointReached -= ReachedEnd;
++            video.Stop();
++        }
++    }
++
++    void OnDestroy() => Restore();
++}
+diff --git a/Assets/Scripts/AfterHoursCup.cs.meta b/Assets/Scripts/AfterHoursCup.cs.meta
+new file mode 100644
+index 0000000000000000000000000000000000000000..27da76a3fc8cd92b58103ce1bae20184c549e2cf
+--- /dev/null
++++ b/Assets/Scripts/AfterHoursCup.cs.meta
+@@ -0,0 +1,2 @@
++fileFormatVersion: 2
++guid: d32fe6d9979936c489cb2a9199fa0da4
+\ No newline at end of file
+diff --git a/Assets/Scripts/CampaignRaceIntro.cs b/Assets/Scripts/CampaignRaceIntro.cs
+index 147f1c15dc92796667163da15baab04d6a4ee903..cbfae27da8310f3548ba603c854dac601ebb2ae5 100644
+--- a/Assets/Scripts/CampaignRaceIntro.cs
++++ b/Assets/Scripts/CampaignRaceIntro.cs
+@@ -45,6 +45,20 @@ public sealed class CampaignRaceIntro : MonoBehaviour
+     public static bool TryBegin(RaceManager race,GameObject racer)
+     {
+         if(track==null||track.Root==null||racer==null||Camera.main==null||RaceSession.Mode!=RaceMode.Campaign)return false;
++        if (AfterHoursCup.UseStory)
++        {
++            // Keep the production race-day venue. The movie replaces only the
++            // old flythrough, so it needs neither its camera rail nor its PA.
++            if (track.File.trackId != TrackCatalog.GetSelectedTrackId()) return false;
++            var venue = race.gameObject.AddComponent<CampaignRaceIntro>();
++            venue.enabled = false;
++            venue.restoreDone = true; // No tour camera, HUD or audio was taken over.
++            venue.player = racer;
++            try { venue.BuildVenueAndCamera(false); }
++            catch (Exception e) { Debug.LogWarning("[Campaign venue] " + e.Message); }
++            finally { Destroy(venue); }
++            return AfterHoursCup.TryIntro(track.File.trackId, racer, race.CompleteCampaignIntro);
++        }
+         if((Resources.Load<GameObject>("CampaignMeshy/Prefabs/Grandstand") ?? Resources.Load<GameObject>("CampaignIntro/Prefabs/Grandstand"))==null)return false;
+         var intro=race.gameObject.AddComponent<CampaignRaceIntro>();
+         try { intro.Begin(race,racer); return true; }
+@@ -74,7 +88,7 @@ public sealed class CampaignRaceIntro : MonoBehaviour
+         if(announcer.clip!=null)announcer.Play();if(music.clip!=null)music.Play();
+         Debug.Log("[Campaign intro] Race day begins with "+SpectatorCount+" fans; duration "+Duration.ToString("F2")+" s.");
+     }
+-    void BuildVenueAndCamera()
++    void BuildVenueAndCamera(bool buildTour = true)
+     {
+         var samples=TrackGeometryUtility.BuildSamples(track.File.road,24);
+         if(samples.Count<8)throw new Exception("No camera tour route");
+@@ -97,6 +111,7 @@ public sealed class CampaignRaceIntro : MonoBehaviour
+         // camera lap, without creating a crowd, podium, PA stand or pit lane.
+         if (UnderseaTour)
+         {
++            if (!buildTour) return;
+             cameraPath = CampaignCameraPath.Build(sceneClearance, samples, closest.Distance, Duration);
+             RecordCameraRoute();
+             return;
+@@ -232,6 +247,7 @@ public sealed class CampaignRaceIntro : MonoBehaviour
+             // When there is no safe platform site, the existing presentation beat looks
+             // at the first stand instead of inserting a podium into furniture or the road.
+         }
++        if (!buildTour) return;
+         // Placement clearance intentionally excluded the new venue. The camera
+         // must include it: otherwise an apparently safe rail can pass through fans,
+         // stand roofs or the pit canopy that was just added.
+diff --git a/Assets/Scripts/RaceManager.cs b/Assets/Scripts/RaceManager.cs
+index 82b1f0f00d704729abe213c44a1f694da5fa6f5b..bd5763e84f9e6e92296a011f0c36aca4ceb31233 100644
+--- a/Assets/Scripts/RaceManager.cs
++++ b/Assets/Scripts/RaceManager.cs
+@@ -227,6 +227,7 @@ public class RaceManager : MonoBehaviour
+     private void Update()
+     {
+         using var frameTiming = TurboToyRacers.TrackCore.TrackFrameProfiler.Measure("RaceManager.Update");
++        if (AfterHoursCup.Active != null) return;
+         if (RaceSession.IsMultiplayer ? (racePaused ? LocalControllerInput.Pressed(0, ArcadeInputAction.Pause) : LocalControllerInput.AnyPausePressed()) : ArcadePlayerInput.GetPausePressedThisFrame())
+         {
+             TogglePause();
+diff --git a/Assets/Scripts/UIManager.cs b/Assets/Scripts/UIManager.cs
+index 2bfd35c0ac94db6ccea0fba28bce76fd8182fe9b..446d4e6c36c7720e256b684ac3b387548afe7533 100644
+--- a/Assets/Scripts/UIManager.cs
++++ b/Assets/Scripts/UIManager.cs
+@@ -60,6 +60,7 @@ public class UIManager : MonoBehaviour
+     private Button campaignNextButton;
+     private RaceTrackDefinition? campaignNextTrack;
+     private bool sceneTransitionStarted;
++    private bool releaseStorySubmit;
+     private EventSystem endNavigationOwner;
+     private bool endPreviousNavigation;
+     private Button[] endScreenButtons = new Button[0];
+@@ -216,6 +217,16 @@ public class UIManager : MonoBehaviour
+         }
+
+         ConfigureCampaignNextButton(finalPosition);
++        if (wonRace && AfterHoursCup.TryEnding(() =>
++        {
++            releaseStorySubmit = true;
++            RevealRaceResults(true);
++        })) return;
++        RevealRaceResults(wonRace);
++    }
++
++    private void RevealRaceResults(bool wonRace)
++    {
+         OwnEndMenuNavigation();
+         endScreenRoot.SetActive(true);
+         SelectEndButton(0);
+@@ -625,7 +636,16 @@ public class UIManager : MonoBehaviour
+             return;
+         }
+
++        // The movie uses the Input System. This menu also reads the legacy
++        // input queue, which can see that same press a frame later.
++        if (releaseStorySubmit)
++        {
++            releaseStorySubmit = AfterHoursCup.SkipHeld || Input.GetKey(ControllerSubmitButton)
++                || Input.GetKey(KeyCode.Return) || Input.GetKey(KeyCode.Space);
++            return;
++        }
++
+         EnsureEndMenuSelection();
+         SyncEndSelectionFromEventSystem();
+
+         if (Input.GetKeyDown(ControllerSubmitButton) || Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.Space))
