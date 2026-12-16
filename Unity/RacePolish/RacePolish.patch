@@ -636,6 +636,23 @@ diff --git a/Assets/Scripts/PolishedRaceLighting.cs b/Assets/Scripts/PolishedRac
    var volume=raceRoot.AddComponent<Volume>();volume.isGlobal=true;volume.priority=50;component.profile=ScriptableObject.CreateInstance<VolumeProfile>();volume.sharedProfile=component.profile;
    var tone=component.profile.Add<Tonemapping>(true);tone.mode.Override(UsesArt50RoomTone(theme)?TonemappingMode.Neutral:TonemappingMode.ACES);
    var color=component.profile.Add<ColorAdjustments>(true);color.postExposure.Override(.05f);color.contrast.Override(UsesArt50RoomTone(theme)?0f:3f);color.saturation.Override(-3f);
+diff --git a/Assets/Scripts/RaceDayCrowd.cs b/Assets/Scripts/RaceDayCrowd.cs
+--- a/Assets/Scripts/RaceDayCrowd.cs
++++ b/Assets/Scripts/RaceDayCrowd.cs
+@@ -250,7 +250,12 @@
+         }
+         if (applause != null)
+         {
+-            applause.volume = GameSaveSystem.GetMasterVolume() * GameSaveSystem.GetSfxVolume() * .35f;
++            // The manager already tracks both live sliders. Reopening the
++            // device preferences for each stand on every frame stalls play.
++            var audio = AudioManager.Instance;
++            float master = audio ? audio.masterVolume : GameSaveSystem.GetMasterVolume();
++            float effects = audio ? audio.sfxVolume : GameSaveSystem.GetSfxVolume();
++            applause.volume = master * effects * .35f;
+             if (applausePaused) { applause.UnPause(); applausePaused = false; }
+         }
+         phase += Time.deltaTime;
 diff --git a/Assets/Scripts/RaceDayPitLane.cs b/Assets/Scripts/RaceDayPitLane.cs
 --- a/Assets/Scripts/RaceDayPitLane.cs
 +++ b/Assets/Scripts/RaceDayPitLane.cs
