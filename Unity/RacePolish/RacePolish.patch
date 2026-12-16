@@ -1,3 +1,115 @@
+diff --git a/Assets/Scripts/AICarController.cs b/Assets/Scripts/AICarController.cs
+--- a/Assets/Scripts/AICarController.cs
++++ b/Assets/Scripts/AICarController.cs
+@@ -2118,6 +2118,7 @@
+             Physics.DefaultRaycastLayers,
+             QueryTriggerInteraction.Collide);
+ 
++        bool horizontalFallback = false;
+         Vector3 totalPush = Vector3.zero;
+         for (int i = 0; i < overlapCount; i++)
+         {
+@@ -2141,6 +2142,15 @@
+             }
+ 
+             pushDirection.y = 0f;
++            // Deep contact after touchdown can have a purely vertical shortest
++            // separation. Both cars would otherwise stay inside one another.
++            if (!isAirborne && pushDirection.sqrMagnitude <= 0.001f
++                && TryGroundedAiSeparation(hitCollider, out var flat, out float depth))
++            {
++                pushDirection = flat;
++                pushDistance = depth;
++                horizontalFallback = true;
++            }
+             if (pushDirection.sqrMagnitude > 0.001f)
+             {
+                 totalPush += pushDirection.normalized * (pushDistance + wallCollisionBuffer);
+@@ -2166,6 +2176,18 @@
+             }
+         }
+ 
++        if (horizontalFallback)
++        {
++            // The trigger is smaller than the body's rail sweep. Keep the
++            // usual push cap and require support even after clipping to a rail.
++            Vector3 correction = resolvedPosition - carBody.position;
++            if (TryHitBarrier(correction, out var rail))
++            {
++                float allowed = Mathf.Max(0f, rail.distance - wallCollisionBuffer);
++                resolvedPosition = carBody.position + Vector3.ClampMagnitude(correction, allowed);
++                if (!HasGroundedRoadSupport(resolvedPosition)) resolvedPosition = carBody.position;
++            }
++        }
+         carBody.position = resolvedPosition;
+         transform.position = resolvedPosition;
+         PlayCollisionAudio(currentVelocity.magnitude / Mathf.Max(0.1f, maxSpeed + activeSpeedBoost));
+@@ -2198,6 +2220,37 @@
+             currentVelocity *= racerSlideSpeedRetention;
+         }
+         Physics.SyncTransforms();
++    }
++
++    // Called only after an actual 3D overlap of the active racer triggers.
++    private bool TryGroundedAiSeparation(Collider hit, out Vector3 normal, out float depth)
++    {
++        normal = Vector3.zero;
++        depth = 0f;
++        if (!(hit is BoxCollider box) || !box.attachedRigidbody
++            || !box.attachedRigidbody.TryGetComponent<AICarController>(out var other)
++            || other.arcadeCollider != box || other.isAirborne
++            || StuntTraversal.Owns(other.gameObject) || BigJumpFlight.BlocksController(other.gameObject))
++            return false;
++
++        // The same input order keeps coincident centres and equal-depth
++        // axes deterministic, with opposite directions for the two cars.
++        bool first = arcadeCollider.GetEntityId() < box.GetEntityId();
++        var a = first ? this : other;
++        var b = first ? other : this;
++        static void Shape(AICarController car, out Vector3 center, out Vector3 half)
++        {
++            var c = car.arcadeCollider;
++            Vector3 scale = c.transform.lossyScale;
++            center = car.carBody.position + car.carBody.rotation * Vector3.Scale(c.center, scale);
++            half = Vector3.Scale(c.size * .5f, new Vector3(Mathf.Abs(scale.x), Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
++        }
++        Shape(a, out var centerA, out var halfA);
++        Shape(b, out var centerB, out var halfB);
++        if (!GroundedRacerContactMath.TryPlanarOverlap(centerA, a.carBody.rotation, halfA,
++                centerB, b.carBody.rotation, halfB, out normal, out depth)) return false;
++        if (!first) normal = -normal;
++        return true;
+     }
+ 
+     private Vector3 GetRacerCollisionHalfExtents()
+@@ -2418,8 +2471,27 @@
+         return position.y;
+     }
+ 
++    internal void ReturnToJumpApproach(Vector3 point, Quaternion heading)
++    {
++        // The run-up can be several waypoints behind the missed landing.
++        // Pick the correct forward target only after moving onto that road.
++        PlaceOnRoad(point, heading, Mathf.Clamp(RecoveryPlanarSpeed * 0.35f, 0.9f, 3f));
++        currentWaypointIndex = FindBestStartingWaypoint();
++        ResetRecoveryProgressTracking();
++        ResetMeasuredMotion(point);
++    }
++
+     private void ResetToGroundedRoad(ref Vector3 nextPosition)
+     {
++        if (rampAirSpeed > 0f)
++        {
++            if (!carRecovery) carRecovery = GetComponent<CarRecovery>();
++            if (carRecovery && carRecovery.TryReturnBeforeOrdinaryJump(lastRoadPosition))
++            {
++                nextPosition = carBody.position;
++                return;
++            }
++        }
+         nextPosition = lastRoadPosition;
+         nextPosition.y = GroundedHeightAt(nextPosition);
+         lastRoadPosition = nextPosition;
 diff --git a/Assets/Scripts/CampaignRaceIntro.cs b/Assets/Scripts/CampaignRaceIntro.cs
 --- a/Assets/Scripts/CampaignRaceIntro.cs
 +++ b/Assets/Scripts/CampaignRaceIntro.cs
@@ -57,17 +169,17 @@ diff --git a/Assets/Scripts/CampaignRaceIntro.cs b/Assets/Scripts/CampaignRaceIn
 diff --git a/Assets/Scripts/CarRecovery.cs b/Assets/Scripts/CarRecovery.cs
 --- a/Assets/Scripts/CarRecovery.cs
 +++ b/Assets/Scripts/CarRecovery.cs
-@@ -253,6 +253,40 @@
+@@ -253,6 +253,41 @@
              || playerCar.RecoveryIsAirborne;
      }
  
-+    // A missed short jump used to set the player back on the launch trigger,
++    // A missed short jump used to set the racer back on the launch trigger,
 +    // sometimes inside its cooldown and facing a rail. Re-enter on a checked
 +    // stretch behind the ramp, without changing scoring or ramp cooldowns.
 +    internal bool TryReturnBeforeOrdinaryJump(Vector3 lastContact)
 +    {
 +        var race = RaceManager.Instance;
-+        if (!playerCar || !isActiveAndEnabled || !race || !CanRecoverNow()) return false;
++        if ((!playerCar && !aiCar) || !isActiveAndEnabled || !race || !CanRecoverNow()) return false;
 +        if (!respawnResolver) respawnResolver = TrackRespawnResolver.Active;
 +        if (!respawnResolver || !respawnResolver.TryGetOrdinaryJumpLip(lastContact, out var lip) ||
 +            !race.TryJumpRunUp(lip, out float start)) return false;
@@ -83,7 +195,8 @@ diff --git a/Assets/Scripts/CarRecovery.cs b/Assets/Scripts/CarRecovery.cs
 +            // triggers, hazards and projected routes that advance the racer.
 +            if (!race.IsFairRecoveryDestination(gameObject, station, road) ||
 +                !TryGetClearRecoveryPose(road, heading, true, out var position, forBlink: true)) continue;
-+            playerCar.ApplyLocalRecoveryCorrection(position, heading);
++            if (playerCar) playerCar.ApplyLocalRecoveryCorrection(position, heading);
++            else aiCar.ReturnToJumpApproach(position, heading);
 +            race.NotifyRacerRecovered(gameObject);
 +            respawnResolver.NotifyRecovered(gameObject, position, heading, progress);
 +            ResetDetectionTimers();
