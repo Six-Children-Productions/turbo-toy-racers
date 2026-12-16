@@ -1,0 +1,10 @@
+# Tiny Turbo Racers | Windows race scenery
+# Required base is the December 15 Setup and After-Hours Cup pair with the Windows polish patch from ac6178a0948bf0ee2d130455a2cfe76233a00af4.
+# Close the game. Verify the input library and the downloaded patch before applying it from the game folder with Git.
+# git apply --check --binary -- Windows-Art-ac6178a.patch
+# git apply --binary -- Windows-Art-ac6178a.patch
+# Leave any unrecognized library unchanged. To roll back, reconstruct the base from the verified pair and polish patch.
+# Required input SHA-256  2630d2dcc2dfa9b87499c26985d124962d1745b5b6bfa6b462e2dec00d0a5f43  TurboToyRacers_Data/Managed/Assembly-CSharp.dll
+# The following two checksums are for the patch and resulting file.
+8df1667b4b387f9a42e38a3e164ffaf2aeaa600e77fc9bcf066a023bb9b6309c  Windows-Art-ac6178a.patch
+60d075adc65b6b7a6d5fb69c3e1fa6817703433ead79f4b94ec3be1fbea941bc  TurboToyRacers_Data/Managed/Assembly-CSharp.dll
