@@ -1,0 +1,8 @@
+# Preserve the exact patch bytes on Windows. A unified diff uses one space for an empty context line.
+RacePolish.patch text eol=lf whitespace=-blank-at-eol
+# Each Git binary delta ends with a blank separator, including the last one.
+Windows-7FBEBFB0D1D6.patch -text whitespace=-blank-at-eof
+*.sha256 text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
+Native/* text eol=lf

@@ -23,6 +23,8 @@ Select **Play now**, then **Campaign**. Next time, open **TurboToyRacers.exe** i
 
 Setup targets .NET Framework 4.7.2 or later and is unsigned. See the [SHA-256 checksums](Unity/AfterHoursCup/SHA256SUMS-2026.12.15.txt) for both downloads and the optional manual archive. Existing installations stay in place.
 
+**Optional [race polish patch and instructions](Unity/RacePolish/)** for the December 15 build. The three-library update adds a live loading indicator, track scenery and clearer race views. The two original downloads above remain the starting point.
+
 ### Earlier Windows playtest · December 13
 
 Download **[Turbo-Toy-Racers-Windows-2026.12.13.7z](https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Turbo-Toy-Racers-Windows-2026.12.13.7z)** (1.66 GiB). Extract the entire archive into a new folder with 7-Zip or another compatible tool, then launch **TurboToyRacers.exe**. Keep the executable, DLLs and data folder together. Local multiplayer uses a controller for each player.
