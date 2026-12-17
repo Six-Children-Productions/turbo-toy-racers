@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101722">
   <title>Turbo Toy Racers · Tiny cars. Big races.</title>
-  <meta name="description" content="Toy-sized cars. Full-sized rivalries. Discover Turbo Toy Racers, with 30 tracks, 12 cars, a campaign and local split-screen racing for up to four players.">
+  <meta name="description" content="Toy-sized cars. Full-sized rivalries. Discover Turbo Toy Racers, with 30 tracks, 15 campaign car rewards and local split-screen racing for up to four players.">
   <meta property="og:title" content="Turbo Toy Racers">
   <meta property="og:description" content="Tiny cars. Big races. Watch the trailer and get ready for four-player split-screen racing on Windows.">
   <meta property="og:type" content="website">
@@ -14,7 +14,15 @@
   <link rel="canonical" href="https://six-children-productions.github.io/turbo-toy-racers/">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css?v=20261215cup">
-  <script src="release.js?v=20261215cup" defer></script>
+  <style>
+    .current-build-gallery{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .current-build-gallery img{height:auto;aspect-ratio:16/9;object-fit:contain}
+    .current-build-showcase{margin-top:44px}
+    .current-build-showcase>p{color:var(--muted);margin:6px 0 17px}
+    .current-build-showcase-link a,.current-build-gallery-link a{color:var(--cyan);text-decoration:underline;text-underline-offset:3px}
+    @media(max-width:850px){.current-build-gallery{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media(max-width:575px){.current-build-gallery{grid-template-columns:minmax(0,1fr)}}
+  </style>
   <script src="script.js?v=20261215cup" defer></script>
 </head>
 <body>
@@ -40,7 +48,7 @@
 
     <section class="overview wrap" id="overview" aria-label="Game overview">
       <p>Small scale.<br><strong>Serious competition.</strong></p>
-      <dl><div><dt>30</dt><dd>RACE TRACKS</dd></div><div><dt>12</dt><dd>COLLECTIBLE CARS</dd></div><div><dt>1–4</dt><dd>LOCAL PLAYERS</dd></div></dl>
+      <dl><div><dt>30</dt><dd>RACE TRACKS</dd></div><div><dt>15</dt><dd>CAMPAIGN CAR REWARDS</dd></div><div><dt>1–4</dt><dd>LOCAL PLAYERS</dd></div></dl>
     </section>
 
     <section class="trailer-section wrap" id="trailer" aria-labelledby="trailer-heading">
@@ -50,11 +58,20 @@
     </section>
 
     <section class="tracks-section wrap" id="tracks" aria-labelledby="tracks-heading">
-      <div class="section-top"><div><p class="eyebrow">02 / A WORLD OF CIRCUITS</p><h2 id="tracks-heading">Way beyond <em>the toybox.</em></h2></div><p>Race through rooms, wild landscapes and space.<br>Every finish line is the start of something new.</p></div>
-      <div class="gallery">
-        <figure class="gallery-lead"><button class="zoom-image" type="button" aria-label="Enlarge Jungle Canopy Run screenshot"><img src="assets/gameplay-jungle.webp" alt="Jungle Canopy Run: a winding track, tropical foliage and a row of nitro pickups." loading="lazy" width="1600" height="900"></button><figcaption><span>IN-GAME CAPTURE</span><h3>Jungle Canopy Run</h3><p>Find your racing line through a world of greenery.</p></figcaption></figure>
-        <figure><button class="zoom-image" type="button" aria-label="Enlarge Orbital Grand Prix screenshot"><img src="assets/gameplay-space.webp" alt="Orbital Grand Prix: a race track alongside space station solar panels, high above Earth." loading="lazy" width="1600" height="900"></button><figcaption><span>IN-GAME CAPTURE</span><h3>Orbital Grand Prix</h3><p>Take the competition beyond Earth.</p></figcaption></figure>
-        <figure><button class="zoom-image" type="button" aria-label="Enlarge race day screenshot"><img src="assets/gameplay-raceday.webp" alt="Bedroom Bedlam: the campaign starting grid, family grandstands and pit crews." loading="lazy" width="1600" height="900"></button><figcaption><span>IN-GAME CAPTURE</span><h3>Welcome to race day</h3><p>The crowd is ready. Your rivals are waiting.</p></figcaption></figure>
+      <div class="section-top"><div><p class="eyebrow">02 / DECEMBER 17 WINDOWS PLAYTEST</p><h2 id="tracks-heading">See the <em>updated game.</em></h2></div><p>New scenery and road artwork across all 30 tracks, plus 1080p campaign cutscenes.</p></div>
+      <div class="gallery current-build-gallery">
+        <figure><button class="zoom-image" type="button" aria-label="Enlarge Main menu"><img src="assets/playtest-20261217-main-menu.jpg" alt="The Turbo Toy Racers main menu, with a red toy racer on a backyard track." loading="lazy" width="1920" height="1080"></button><figcaption><span>IN-GAME MENU</span><h3>Main menu</h3><p>Pick a race mode or head to the garage.</p></figcaption></figure>
+        <figure><button class="zoom-image" type="button" aria-label="Enlarge Abyssal Reef"><img src="assets/playtest-20261217-abyssal-reef.jpg" alt="Toy cars race over clear turquoise water, with sailing ships beside the causeway." loading="lazy" width="1280" height="720"></button><figcaption><span>GAMEPLAY</span><h3>Abyssal Reef</h3><p>Race past sailing ships on an open-water causeway.</p></figcaption></figure>
+        <figure><button class="zoom-image" type="button" aria-label="Enlarge Abyssal Reef cutscene"><img src="assets/playtest-20261217-campaign-reef.jpg" alt="A gold racer and a red racer line up beside a pink Kraken tentacle." loading="lazy" width="1920" height="1080"></button><figcaption><span>1080P CAMPAIGN CUTSCENE</span><h3>Abyssal Reef cutscene</h3><p>A still from the After-Hours Cup campaign, not a gameplay view.</p></figcaption></figure>
+        <figure><button class="zoom-image" type="button" aria-label="Enlarge Wildwood Trail"><img src="assets/playtest-20261217-wildwood-trail.jpg" alt="A toy racer follows a banked curve between trees on Wildwood Trail." loading="lazy" width="1280" height="720"></button><figcaption><span>GAMEPLAY</span><h3>Wildwood Trail</h3><p>Follow the winding road through dense woodland.</p></figcaption></figure>
+        <figure><button class="zoom-image" type="button" aria-label="Enlarge Caldera Rush"><img src="assets/playtest-20261217-caldera-rush.jpg" alt="Toy racers approach a raised jump between volcanic rocks and glowing lava." loading="lazy" width="1280" height="720"></button><figcaption><span>GAMEPLAY</span><h3>Caldera Rush</h3><p>Take a jump across the lava-lit caldera.</p></figcaption></figure>
+        <figure><button class="zoom-image" type="button" aria-label="Enlarge Nebula Ribbon"><img src="assets/playtest-20261217-nebula-ribbon.jpg" alt="A toy racer crosses a light-trimmed space track above a purple nebula." loading="lazy" width="1280" height="720"></button><figcaption><span>GAMEPLAY</span><h3>Nebula Ribbon</h3><p>Chase the pack past planets and space stations.</p></figcaption></figure>
+      </div>
+      <div class="current-build-showcase" id="gameplay-showcase" aria-labelledby="gameplay-heading">
+        <h3 id="gameplay-heading">Gameplay showcase</h3>
+        <p>Six tracks from the updated Windows game, with in-game sound.</p>
+        <div class="video-frame"><video controls playsinline preload="none" poster="assets/playtest-20261217-abyssal-reef.jpg" aria-label="Gameplay showcase from the updated Windows game"><source src="assets/playtest-20261217-track-showcase.mp4" type="video/mp4"><p>Your browser cannot play this video. <a href="assets/playtest-20261217-track-showcase.mp4">Download the gameplay showcase.</a></p></video></div>
+        <p class="current-build-showcase-link"><a href="assets/playtest-20261217-track-showcase.mp4">Open the gameplay video directly</a></p>
       </div>
     </section>
 
@@ -67,31 +84,26 @@
       <div class="download-intro">
         <p class="eyebrow">04 / TAKE YOUR PLACE ON THE GRID</p>
         <h2 id="download-heading">Ready.<br>Set. <em>Race.</em></h2>
-        <p id="release-status" role="status">Windows 64-bit · December 15 playtest<br><strong>Download both files.</strong></p>
+        <p id="release-status" role="status">Windows 64-bit · December 17 playtest<br><strong>Download Setup and all 6 numbered ZIPs (4.74 GB total).</strong></p>
+        <p>Includes the updated scenery and roads on all 30 tracks, the garage and four new cars, and all 31 campaign cutscenes in 1080p. No patches needed.</p>
+        <p class="current-build-gallery-link"><a href="#tracks">See screenshots from this build</a> · <a href="#gameplay-showcase">Watch gameplay</a></p>
         <div class="cup-downloads">
-          <a id="download-button" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Turbo-Toy-Racers-Windows-2026.12.15-Setup.exe" aria-describedby="release-status">1. Windows Setup <span>EXE · 1.80 GiB</span></a>
-          <a id="campaign-button" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Turbo-Toy-Racers-Windows-2026.12.15-After-Hours-Cup.7z" aria-describedby="release-status">2. After-Hours Cup <span>7Z · 371 MiB</span></a>
+          <a id="download-button" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-Setup.exe" aria-describedby="release-status">Windows Setup <span>EXE · 218 KB</span></a>
+          <a id="game-part-01" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-Part-01.zip" aria-describedby="release-status">Game Part 01 <span>ZIP · 893 MB</span></a>
+          <a id="game-part-02" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-Part-02.zip" aria-describedby="release-status">Game Part 02 <span>ZIP · 990 MB</span></a>
+          <a id="game-part-03" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-Part-03.zip" aria-describedby="release-status">Game Part 03 <span>ZIP · 900 MB</span></a>
+          <a id="game-part-04" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-Part-04.zip" aria-describedby="release-status">Game Part 04 <span>ZIP · 864 MB</span></a>
+          <a id="game-part-05" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-Part-05.zip" aria-describedby="release-status">Game Part 05 <span>ZIP · 893 MB</span></a>
+          <a id="game-part-06" class="button orange" href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-Part-06.zip" aria-describedby="release-status">Game Part 06 <span>ZIP · 201 MB</span></a>
         </div>
-        <p class="download-note">Setup is unsigned. <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/blob/codex/game-page/Unity/AfterHoursCup/SHA256SUMS-2026.12.15.txt">Check file hashes</a></p>
-        <p class="download-note" id="worlds-update"><strong>Optional scenery update for all 30 tracks</strong><br>
-          Requires the six-track art update and Git for Windows.<br>
-          <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/blob/codex/game-page/Unity/RaceArt/Windows-Worlds-bf8086f.sha256">Instructions and checksums</a> · <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Windows-Worlds-bf8086f.zip">Scenery patch (ZIP · 1.36 GiB)</a>
-        </p>
-        <p class="download-note" id="drive-update"><strong>Optional Roads &amp; Garage update</strong><br>
-          All 30 tracks have new road, jump and obstacle finishes. Look for 16 new barrier shapes, from split timber in Wildwood Trail to the stone parapet in Mirage Dunes.<br>
-          Hear new race sounds, save a paint color for each car and upgrade Blink Beam range. Win each even-numbered Campaign race to unlock a car. The four new designs include Aurora at race 30.<br>
-          <strong>Requires Windows Worlds</strong> (the scenery patch above). Starting fresh? Use both December 15 downloads, then apply Windows Polish, Windows Art and Windows Worlds in order.<br>
-          You’ll need 64-bit Git for Windows, PowerShell and 6 GB free. Close the game and check each SHA-256. Patch a copy and keep the original Worlds library outside the game folder for rollback.<br>
-          <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/blob/codex/game-page/Unity/RaceArt/Windows-Drive-f489c45.sha256" style="display:inline-block;padding-block:5px">Roads &amp; Garage instructions and checksums</a><br>
-          <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Windows-Drive-f489c45.zip" style="display:inline-block;padding-block:5px">Roads &amp; Garage patch (ZIP · 81.4 MiB)</a>
-        </p>
-        <p class="download-note">Earlier build · <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Turbo-Toy-Racers-Windows-2026.12.13.7z">December 13 playtest</a> (7Z · 1.66 GiB)</p>
+        <p class="download-note">Setup is unsigned. <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.17-complete-playtest/Turbo-Toy-Racers-Windows-2026.12.17-SHA256SUMS.txt">Check file hashes</a> · <a href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/tag/v2026.12.17-complete-playtest">GitHub release notes</a></p>
+        <p class="download-note"><a href="https://github.com/Six-Children-Productions/turbo-toy-racers/releases/tag/v2026.12.13-playtest">Previous playtest and patch downloads</a> (not needed for this install).</p>
       </div>
       <div class="getting-started">
         <h3>From download to starting grid</h3>
         <ol>
-          <li><span>01</span><div><strong>Save both files together</strong><p>Keep Setup and the After-Hours Cup file in the same folder. Leave the .7z file packed.</p></div></li>
-          <li><span>02</span><div><strong>Run Setup once</strong><p>Pick a new folder with 5.4 GB free and select Install. Setup works offline without 7-Zip. Use Browse if it can’t find the Cup file.</p></div></li>
+          <li><span>01</span><div><strong>Save all downloads together</strong><p>Keep Setup and all numbered ZIPs in the same folder. Leave the ZIPs packed.</p></div></li>
+          <li><span>02</span><div><strong>Run Setup once</strong><p>Pick a new game folder with at least 7.1 GB free and select Install. Setup checks the files and installs offline.</p></div></li>
           <li><span>03</span><div><strong>Start your engines</strong><p>Select Play now and choose Campaign for the After-Hours Cup. Next time, open TurboToyRacers.exe in the game folder.</p></div></li>
         </ol>
         <p class="system-note">Use a controller for each local split-screen player. Press <strong>M</strong> or <strong>R3</strong> during a race to choose from 15 songs. This game runs on a Windows PC.</p>
@@ -99,6 +111,6 @@
     </section>
   </main>
   <footer class="wrap"><a class="footer-brand" href="#">TURBO TOY RACERS</a><span>© 2026 Six Children Productions</span><a href="assets/credits.txt?v=20261213">Asset credits</a></footer>
-  <dialog id="image-dialog" aria-label="Enlarged game screenshot"><button class="close-dialog" type="button" aria-label="Close screenshot">✕</button><img src="assets/gameplay-jungle.webp" alt=""><p></p></dialog>
+  <dialog id="image-dialog" aria-label="Enlarged game screenshot"><button class="close-dialog" type="button" aria-label="Close screenshot">✕</button><img src="assets/playtest-20261217-main-menu.jpg" alt=""><p></p></dialog>
 </body>
 </html>
