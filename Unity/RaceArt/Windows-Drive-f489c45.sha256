@@ -1,0 +1,64 @@
+# Tiny Turbo Racers | Windows roads and garage update
+#
+# This optional patch changes one game library. Windows Setup and the
+# After-Hours Cup download stay separate. Keep your existing game folder.
+#
+# Download the patch ZIP from the existing playtest prerelease
+# https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Windows-Drive-f489c45.zip
+# Download size 85,355,792 bytes
+#
+# CHECK YOUR STARTING VERSION
+# Close the game. You need the Windows Worlds update from
+# f489c45d8047d1d1095a8f0be1ada4faa9ea1c00
+# Check the SHA-256 of the following library in your game folder.
+# TurboToyRacers_Data/Managed/Assembly-CSharp.dll
+# (Get-FileHash -Algorithm SHA256 .\TurboToyRacers_Data\Managed\Assembly-CSharp.dll).Hash
+# Required SHA-256
+# 68426aab187f97652a6a265e7a336f939dec27cd1782d2bea422973b3c90b3bb
+#
+# If the hash matches, skip the earlier updates. Otherwise follow the
+# previous instructions below first. A fresh setup needs both December 15
+# downloads, followed by Windows Polish, Windows Art and Windows Worlds
+# in order. The December 13 download alone is incompatible.
+# https://raw.githubusercontent.com/Six-Children-Productions/turbo-toy-racers/f489c45d8047d1d1095a8f0be1ada4faa9ea1c00/Unity/RaceArt/Windows-Worlds-bf8086f.sha256
+#
+# INSTALL THE ROADS AND GARAGE UPDATE
+# Use 64-bit Git for Windows and PowerShell. Allow 6 GB of free space.
+# Start in an empty work folder outside the game and any Git repository.
+# Run each command on its own. Stop on any error or checksum mismatch.
+#
+# 1. Put the ZIP in your work folder and open PowerShell there.
+#    Verify its SHA-256 against the first checksum at the end of this file.
+#    (Get-FileHash -Algorithm SHA256 .\Windows-Drive-f489c45.zip).Hash
+#    Extract the single .patch file here and check the second checksum.
+#    Expand-Archive -LiteralPath .\Windows-Drive-f489c45.zip -DestinationPath .
+#    (Get-FileHash -Algorithm SHA256 .\Windows-Drive-f489c45.patch).Hash
+#
+# 2. Copy only Assembly-CSharp.dll from the game to this work folder.
+#    Recreate the two subfolders so the work copy has the same path.
+#    TurboToyRacers_Data/Managed/Assembly-CSharp.dll
+#    Confirm the work copy matches the required starting checksum above.
+#    (Get-FileHash -Algorithm SHA256 .\TurboToyRacers_Data\Managed\Assembly-CSharp.dll).Hash
+#
+# 3. In this work folder, check and apply the patch to the copy.
+#    git apply --binary --check -- Windows-Drive-f489c45.patch
+#    git apply --binary -- Windows-Drive-f489c45.patch
+#    (Get-FileHash -Algorithm SHA256 .\TurboToyRacers_Data\Managed\Assembly-CSharp.dll).Hash
+#    The resulting SHA-256 must match the last checksum below.
+#
+# 4. Keep a copy of the original Worlds library outside the game for
+#    rollback. Verify its starting checksum. Replace only the game library
+#    with your verified result and check its final checksum again before
+#    using your usual shortcut. Leave the game executable, other libraries,
+#    campaign movies, settings and saves alone.
+#
+# ROLLBACK
+# Close the game. Restore the saved Worlds library to the same path.
+# Confirm its SHA-256 matches the required starting checksum above.
+# This patch is forward-only. Keep the saved library until you are ready
+# to give up rollback.
+#
+# SHA-256 checksums for the ZIP, extracted patch and final library
+cc1269686359c2e6dbb85883d2a1d333c220fbfcbaef7fada349be3b01e5902e  Windows-Drive-f489c45.zip
+09514c33f1530809f89aea784a41fa734ff86ddebd9e85909bc7ba54192ad963  Windows-Drive-f489c45.patch
+6cd53de1e6c5f2b0eedbfb06747265fcf371b82972f71503117cb2c7243a1fe9  TurboToyRacers_Data/Managed/Assembly-CSharp.dll
