@@ -1,0 +1,69 @@
+# Tiny Turbo Racers | Windows scenery update for all 30 tracks
+#
+# This update adds scenery across all 30 tracks and restores Campaign stands,
+# spectators, crowd sound and pit crews. Abyssal Reef keeps its underwater layout.
+# This optional patch is separate from Windows Setup and the campaign download.
+#
+# Download the ZIP from the existing playtest prerelease
+# https://github.com/Six-Children-Productions/turbo-toy-racers/releases/download/v2026.12.13-playtest/Windows-Worlds-bf8086f.zip
+# Download size 1,455,121,916 bytes
+#
+# CHECK YOUR STARTING VERSION
+# This patch requires the six-track Windows art build at
+# bf8086f71158fda22d05eccab95bede864d17290
+# If setting up from scratch, use the December 15 Windows Setup and After-Hours
+# Cup files together. Then apply the Windows polish patch and the six-track
+# Windows art patch, in that order. The December 13 archive alone will not work.
+# In RacePolish, follow README.md for Windows-7FBEBFB0D1D6.patch.
+# In RaceArt, use Windows-Art-ac6178a.patch and its matching .sha256 instructions.
+# Use Download raw file for each patch and verify the listed checksums.
+# If your library already matches the starting hash in step 2, skip those patches.
+# https://github.com/Six-Children-Productions/turbo-toy-racers/tree/48024a046469ec4bba7559ac704d52eb5123b910/Unity/AfterHoursCup
+# https://github.com/Six-Children-Productions/turbo-toy-racers/tree/ac6178a0948bf0ee2d130455a2cfe76233a00af4/Unity/RacePolish
+# https://github.com/Six-Children-Productions/turbo-toy-racers/tree/bf8086f71158fda22d05eccab95bede864d17290/Unity/RaceArt
+#
+# INSTALL THIS UPDATE
+# Close the game. You need Git for Windows and an empty work folder outside
+# your game and any Git repository. Allow 6 GB free for the ZIP, extracted
+# patches, work copy and temporary files. Use PowerShell for the steps below.
+# Stop on any error or checksum mismatch. Leave the original game intact
+# until both patch steps have passed.
+#
+# 1. Put the ZIP in the work folder and open PowerShell there. Check its
+#    SHA-256 against the first checksum at the end of this file.
+#    (Get-FileHash -Algorithm SHA256 .\Windows-Worlds-bf8086f.zip).Hash
+#    Extract both .patch files into this same folder. Check the next two sums.
+#    (Get-FileHash -Algorithm SHA256 .\Windows-Worlds-bf8086f-01.patch).Hash
+#    (Get-FileHash -Algorithm SHA256 .\Windows-Worlds-bf8086f-02.patch).Hash
+#
+# 2. From your game folder, copy this one library into your work folder
+#    with the same two subfolders. Keep the original game file in place.
+#    TurboToyRacers_Data/Managed/Assembly-CSharp.dll
+#    Check the work copy. Its starting SHA-256 must be
+#    60d075adc65b6b7a6d5fb69c3e1fa6817703433ead79f4b94ec3be1fbea941bc
+#    (Get-FileHash -Algorithm SHA256 .\TurboToyRacers_Data\Managed\Assembly-CSharp.dll).Hash
+#
+# 3. Run each command separately from your work folder. After part 1,
+#    check the intermediate hash below. Never install this intermediate file.
+#    git apply --check --binary -- Windows-Worlds-bf8086f-01.patch
+#    git apply --binary -- Windows-Worlds-bf8086f-01.patch
+#    (Get-FileHash -Algorithm SHA256 .\TurboToyRacers_Data\Managed\Assembly-CSharp.dll).Hash
+#    ab872059cb3a2a0f88884f3b72f14a3fd9b0c0b60aaa16cf9f16ebc538c32b84
+#
+# 4. Apply part 2 and compare the resulting library with the final checksum.
+#    git apply --check --binary -- Windows-Worlds-bf8086f-02.patch
+#    git apply --binary -- Windows-Worlds-bf8086f-02.patch
+#    (Get-FileHash -Algorithm SHA256 .\TurboToyRacers_Data\Managed\Assembly-CSharp.dll).Hash
+#
+# 5. Save the original six-track library outside the game for rollback.
+#    Replace only that library in the game with the verified final copy.
+#    Confirm its SHA-256 again before using your normal shortcut. Leave the
+#    game executable, other libraries, campaign movies and saves alone.
+#    To roll back, close the game and restore the original six-track library.
+#    Check that its SHA-256 again matches the starting value in step 2.
+#
+# SHA-256 checksums for the ZIP, part 1, part 2 and final installed library
+21e25cecb22eae2fef7aab0c02889312c3685e9dc0489e89622961c7728e4814  Windows-Worlds-bf8086f.zip
+c73102b2140816661c4bf364ea67650968a831857a8cbe7db3016ac2fd9c1b5f  Windows-Worlds-bf8086f-01.patch
+903bc9e0881dce17674764015fdec4f022b8595831ceadfcc062c02647f92205  Windows-Worlds-bf8086f-02.patch
+68426aab187f97652a6a265e7a336f939dec27cd1782d2bea422973b3c90b3bb  TurboToyRacers_Data/Managed/Assembly-CSharp.dll
