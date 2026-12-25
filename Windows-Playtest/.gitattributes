@@ -1,0 +1,2 @@
+* -text
+*.exe -diff -merge -text
