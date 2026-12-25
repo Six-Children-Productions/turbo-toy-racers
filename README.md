@@ -2,11 +2,19 @@
 
 The game page for Turbo Toy Racers by Six Children Productions.
 
-**[Visit the game page](https://six-children-productions.github.io/turbo-toy-racers/)** · **[Windows download and release notes](https://github.com/Six-Children-Productions/turbo-toy-racers/releases/tag/v2026.12.13-playtest)**
+**[Download Windows Setup](https://github.com/Six-Children-Productions/turbo-toy-racers/raw/428a96ee26e0ece8f7ddbe2ec3db8a9847358197/Windows-Playtest/Turbo-Toy-Racers-Windows-Playtest-P5-Setup.exe)** · **[Visit the game page](https://six-children-productions.github.io/turbo-toy-racers/#download)** · [Checksums](https://github.com/Six-Children-Productions/turbo-toy-racers/blob/428a96ee26e0ece8f7ddbe2ec3db8a9847358197/Windows-Playtest/SHA256SUMS.txt)
 
-30 tracks, 12 cars, campaign progression, and local split-screen for up to four players. This repository contains the website, trailer and Unity source patches. The playable Windows game is distributed as a GitHub Release; it is not a browser game.
+## Windows playtest P5
 
-## Play
+Setup downloads and verifies the full game (4.89 GB), including all 30 tracks and the After-Hours Cup. This version includes Track Editor, 16 cars and experimental LAN Play for up to eight drivers. Playtest progress stays separate from your regular game.
+
+1. Allow 14 GB of free space on a 64-bit Windows PC with .NET Framework 4.7.2 or later. Setup is unsigned. Check its SHA-256 before running it.
+2. Open Setup, choose a new folder on a local NTFS drive and select **Download and install**. You do not need an earlier version or any separate ZIP downloads.
+3. Choose **Play now**. See the [playtest guide](https://github.com/Six-Children-Productions/turbo-toy-racers/tree/428a96ee26e0ece8f7ddbe2ec3db8a9847358197/Windows-Playtest) for offline installs, multiplayer and test limitations.
+
+## Earlier Windows builds
+
+[Windows 2026.12.18.5](https://github.com/Six-Children-Productions/turbo-toy-racers/releases/tag/v2026.12.18.5-complete-playtest) · [All releases](https://github.com/Six-Children-Productions/turbo-toy-racers/releases)
 
 ### After-Hours Cup · December 15 Windows playtest
 
