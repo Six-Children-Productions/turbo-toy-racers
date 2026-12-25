@@ -1,0 +1,99 @@
+{
+  "aggregateFormat": "ASCII in ordinal path order, forward slash, path TAB decimal bytes TAB lowercase SHA-256 LF",
+  "changedFiles": {
+    "TurboToyRacers_Data/Managed/Assembly-CSharp.dll": {
+      "original": {
+        "bytes": 1547054080,
+        "sha256": "a698fa9eb43f4a167085bd9b2c5b4d78b6d5c43035f1b85a3e4ad809a116cf98"
+      },
+      "review": {
+        "bytes": 1625679872,
+        "sha256": "b7585f5ad32bb9ffb6a000ec38ee304ef32d03b90a9d6c5304d3a2ee75f1d0e9"
+      }
+    },
+    "TurboToyRacers_Data/app.info": {
+      "original": {
+        "bytes": 26,
+        "sha256": "7ea75dd4bc2c8ed6023cb32786bae65bad14e6726edc7eb194854e51b3fd7182"
+      },
+      "review": {
+        "bytes": 26,
+        "sha256": "5ca4bac148d2cf3c337ccdab62efcb105ffbf11718ca1dd8fbb740e2e2c9c530"
+      }
+    },
+    "TurboToyRacers_Data/globalgamemanagers": {
+      "original": {
+        "bytes": 1697604,
+        "sha256": "f5820fe3e123600a75d386e1de6a894d4beea8940b06eaa26379c42c0a461892"
+      },
+      "review": {
+        "bytes": 1697604,
+        "sha256": "7a79acc63ffba721adc49f7b2f9eac1522364796375912f54a06560d7d28c34d"
+      }
+    }
+  },
+  "format": 1,
+  "kind": "Windows review, separate profile",
+  "originalImage": {
+    "fileCount": 676,
+    "sha256": "204101f0f2f8b39111f7cf2c3406b61edfffc66a77e4b5ee822f447ca1065947"
+  },
+  "recovery": {
+    "data": {
+      "bytes": 74555670,
+      "sha256": "009afdc979f0c15e2ad5e497b362db5b2f1a0f4ebbf7f3d3ae17d86fab22f610"
+    },
+    "numberedParts": 102,
+    "partLimit": 737280,
+    "script": {
+      "bytes": 133224,
+      "sha256": "c21d1782e361e25e992513bcef1f6fe07c96a25840ff6f96ab5d878934f43755"
+    }
+  },
+  "retainedImageFiles": 673,
+  "rollback": {
+    "commit": "2c0610f0ec39a312dac5b180253261637589016a",
+    "files": {
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-Part-01.zip": {
+        "bytes": 962226707,
+        "sha256": "8525e5c13dafc69d6915431ef26a09d7d783b81c0ec39d98b61883a911883ec5"
+      },
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-Part-02.zip": {
+        "bytes": 992439507,
+        "sha256": "97e37aa482e6d0ed30c83f0ca3593668cbca49ef1ed6ee00594dca29476aca78"
+      },
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-Part-03.zip": {
+        "bytes": 899501128,
+        "sha256": "ed7d2e56d008be13bb071d27302550bb526cc3ec2b9b864dbf0160cc6df9d6b6"
+      },
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-Part-04.zip": {
+        "bytes": 863814340,
+        "sha256": "d922b54ff9c4c162747d2c39627d2ea321cc45c0e7bd2de00ac5800c650f5f50"
+      },
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-Part-05.zip": {
+        "bytes": 892842294,
+        "sha256": "9b43cacd789f60b072b62a64a0c2a0a0657093fdf1aa51ae60aea32553495270"
+      },
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-Part-06.zip": {
+        "bytes": 201109863,
+        "sha256": "e1ca2c56988a7f4e3b429e788b6fab7d897a93f6fc9c9badf5b8a804b74cd217"
+      },
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-SHA256SUMS.txt": {
+        "bytes": 817,
+        "sha256": "43e3f4f213fbc43794e07e72cae981d66def87c9d0ee22e35f56d2a7fe4dbbce"
+      },
+      "Turbo-Toy-Racers-Windows-2026.12.18.5-Setup.exe": {
+        "bytes": 282112,
+        "sha256": "61ed8cb6a6f258c629d54312c69c7cb6ebbe3eb98b8bb4eb83b7defd42f11011"
+      }
+    },
+    "repository": "Six-Children-Productions/turbo-toy-racers",
+    "tag": "v2026.12.18.5-complete-playtest",
+    "version": "2026.12.18.5"
+  },
+  "target": "Playtest P5 | LAN 00020001",
+  "targetImage": {
+    "fileCount": 676,
+    "sha256": "f819baea488cb3a6fff92899b20387864e47574e3009cf50826c59b42a946a19"
+  }
+}
